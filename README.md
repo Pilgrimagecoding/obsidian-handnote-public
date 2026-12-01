@@ -32,6 +32,11 @@ rectangles, ellipses (also tilted), triangles and regular polygons, and a nearly
 highlighter stroke becomes a straight line. Pages come in A4, A5, A3 or Letter with blank, ruled,
 grid or dotted paper.
 
+Handwritten notebooks reopen at the last page, offset and zoom on each device. With the regular pen
+or pencil, draw a line or outline and hold the tip still for about half a second to snap it into
+shape. The shape toolbar also offers cuboids, cylinders, cones and square pyramids.
+[What's new in 0.12.7](docs/release-notes/0.12.7.md).
+
 ![A handwritten lecture page in Obsidian: title, heading, two equations, Chinese and English lines and a vector sketch, with the pen toolbar open](assets/screenshots/desktop/01-handwriting.png)
 
 ## Lasso, then convert to text

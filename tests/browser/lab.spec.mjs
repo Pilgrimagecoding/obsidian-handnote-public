@@ -16,9 +16,9 @@ async function open(page, base, query = '?fresh') {
 }
 
 /** Dispatch one stroke of page-local samples as PointerEvents, 4 samples per animation frame. */
-async function stroke(page, samples, { pointerType = 'pen', pageIndex = 0, pointerId = 2, perFrame = 4 } = {}) {
+async function stroke(page, samples, { pointerType = 'pen', pageIndex = 0, pointerId = 2, perFrame = 4, holdMs = 0 } = {}) {
   await page.evaluate(
-    async ({ samples, pointerType, pageIndex, pointerId, perFrame }) => {
+    async ({ samples, pointerType, pageIndex, pointerId, perFrame, holdMs }) => {
       const ed = window.__hn.editor;
       const v = document.querySelector('.hn-viewport');
       const mk = (type, s, extra = {}) => {
@@ -45,12 +45,61 @@ async function stroke(page, samples, { pointerType = 'pen', pageIndex = 0, point
         v.dispatchEvent(mk('pointermove', samples[i]));
         if (i % perFrame === 0) await frame();
       }
+      if (holdMs) await new Promise(resolve => setTimeout(resolve, holdMs));
       v.dispatchEvent(mk('pointerup', samples[samples.length - 1]));
       await frame();
     },
-    { samples, pointerType, pageIndex, pointerId, perFrame },
+    { samples, pointerType, pageIndex, pointerId, perFrame, holdMs },
   );
 }
+
+t('Notebook feedback: reopen at the saved offset and zoom', async ({ page, base, assert }) => {
+  await open(page, base);
+  const expected = await page.evaluate(() => {
+    const ed = window.__hn.editor;
+    ed.addPageAtEnd(); // persist the document before checking that navigation does not edit it
+    const saves = window.__hn.saves();
+    ed.gotoPage(1);
+    ed.setView({ x: 30, y: ed.camera.y + 85, zoom: 2.5 });
+    ed.commitPending(); // background / immediate close before the throttled write
+    if (window.__hn.saves() !== saves) throw Error('navigation wrote the notebook');
+    return ed.camera;
+  });
+  await open(page, base, '');
+  const actual = await page.evaluate(() => window.__hn.editor.camera);
+  assert(JSON.stringify(actual) === JSON.stringify(expected), JSON.stringify({ actual, expected }));
+});
+
+t('Notebook feedback: draw and hold, short lift and opt out', async ({ page, base, assert }) => {
+  await open(page, base, '?fresh&mode=pen');
+  const line = Array.from({ length: 25 }, (_, i) => ({ x: 90 + i * 4, y: 105 + i, p: .5 }));
+  await stroke(page, line);
+  assert(await strokeCount(page) === 1, 'ordinary lift keeps freehand ink');
+  await stroke(page, line, { holdMs: 800 });
+  const kinds = await page.evaluate(() => window.__hn.editor.getDocument().pages[0].items.map(i => i.kind));
+  assert(kinds.join() === 'line' && await strokeCount(page) === 1, 'held line stored once');
+  await page.evaluate(() => {
+    const ed = window.__hn.editor;
+    ed.undo();
+    if (ed.getDocument().pages[0].items.length) throw Error('undo left the shape');
+    ed.updateSettings({ ...ed.getSettings(), holdToShape: false });
+  });
+  await stroke(page, line, { holdMs: 800 });
+  assert(await strokeCount(page) === 2, 'disabled hold preserves ink');
+});
+
+t('Notebook feedback: insert four solids and reopen', async ({ page, base, assert }) => {
+  await open(page, base, '?fresh&mode=pen');
+  await page.click('.hn-tool[data-group="shape"]');
+  const kinds = ['cuboid', 'cylinder', 'cone', 'pyramid'];
+  for (const [i, kind] of kinds.entries()) {
+    await page.click(`.hn-shape-kind[data-kind="${kind}"]`);
+    await penDrag(page, 35 + 105*i, 120, 120 + 105*i, 210);
+  }
+  await open(page, base, '');
+  const saved = await page.evaluate(() => window.__hn.editor.getDocument().pages[0].items.map(i => i.kind));
+  assert(saved.join() === kinds.join(), 'stored geometry kinds: ' + saved);
+});
 
 async function strokeCount(page) {
   return page.evaluate(() => window.__hn.editor.getDocument().pages.reduce((n, p) => n + p.strokes.length, 0));
@@ -649,7 +698,7 @@ t('two-tier toolbar: top bar ≤ 52 px, sub-bar floats over the page; writing ar
   await page.click('.hn-tool[data-group="eraser"]');
   assert(await page.$('.hn-subbar .hn-eraser-type'), 'eraser sub-bar');
   await page.click('.hn-tool[data-group="shape"]');
-  assert((await page.$$('.hn-subbar .hn-shape-kind')).length === 9, 'shape sub-bar has 9 shapes (line, arrow, curve, elbow + 5)');
+  assert((await page.$$('.hn-subbar .hn-shape-kind')).length === 13, 'shape sub-bar has 4 connectors, 5 flat shapes and 4 solids');
 });
 
 t('pen panel: simple sliders + live preview; engine A/B under Advanced; width slider in mm edits the preset', async ({ page, base, assert }) => {

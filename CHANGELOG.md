@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.12.7 — 2026-12-01
+
+- Reopen a handwritten notebook at the last page, offset and zoom on the current device.
+- Draw cuboids, cylinders, cones and square pyramids from the shape toolbar.
+- Hold the pen still after drawing a line or outline to snap it to a shape. The gesture also works with a mouse and can be turned off in settings.
+
+[Release notes](docs/release-notes/0.12.7.md).
+
 ## 0.12.6 — 2026-11-21
 
 - Link between HandNote files and other vault notes with `[[Sketch.handnote]]`, a note picker, tap-to-open links and an Insert link command.

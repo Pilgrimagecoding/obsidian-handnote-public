@@ -470,7 +470,7 @@ export function validateAsset(o: unknown, warnings: string[]): Asset | null {
   return { id: r.id, mime: r.mime, w: Math.max(1, Math.round(num(r.w, 1))), h: Math.max(1, Math.round(num(r.h, 1))), data: r.data };
 }
 
-const SHAPE_KINDS: ShapeKind[] = ['rect', 'roundrect', 'ellipse', 'triangle', 'diamond', 'polygon', 'line', 'arrow', 'elbow', 'curve', 'polyline'];
+const SHAPE_KINDS: ShapeKind[] = ['cuboid', 'cylinder', 'cone', 'pyramid', 'rect', 'roundrect', 'ellipse', 'triangle', 'diamond', 'polygon', 'line', 'arrow', 'elbow', 'curve', 'polyline'];
 const FONTS: TextFont[] = ['sans', 'serif', 'mono', 'hand'];
 /** Limits applied to every item read from a file (or produced by AI conversion). */
 export const ITEM_LIMITS = { coord: 100000, text: 20000, polyPoints: 400 };

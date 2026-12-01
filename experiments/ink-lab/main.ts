@@ -41,6 +41,7 @@ const params = new URLSearchParams(location.search);
 if (params.has('fresh')) {
   localStorage.removeItem(KEY);
   localStorage.removeItem(SKEY);
+  localStorage.removeItem(KEY + '-position');
 }
 let settings = defaultEditorSettings();
 try {
@@ -198,6 +199,8 @@ const container = document.getElementById('app') as HTMLElement;
 let saves = 0;
 const exports: { index: number; kind: string }[] = [];
 const editor = new HandNoteEditor(container, loadDoc(), settings, {
+  loadPosition: () => JSON.parse(localStorage.getItem(KEY + '-position') ?? 'null'),
+  savePosition: pos => localStorage.setItem(KEY + '-position', JSON.stringify(pos)),
   onChange() {
     localStorage.setItem(KEY, serializeDocument(editor.getDocument()));
     saves++;

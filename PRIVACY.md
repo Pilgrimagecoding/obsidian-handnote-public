@@ -37,6 +37,8 @@ a separate opt-in, and a confirmation shows what will be sent.
 - `.handnote` notes (your vault; synced only by the sync tool you use).
 - Settings: `<vault>/.obsidian/plugins/handnote/data.json`. It holds **no keys**, only the names
   under which Obsidian's secret storage keeps them.
+- Obsidian's vault-scoped local storage on each device holds the last page, offset and zoom for
+  each handwritten notebook, keyed by its file path.
 - Note links: text-box wikilinks are read from `.handnote` files and published to Obsidian's local
   graph/link index. A rebuildable cache of file paths, modification times, sizes and link targets
   is stored at `<vault>/.obsidian/plugins/handnote/links.json`; nothing is uploaded. Target renames

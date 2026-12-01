@@ -1,5 +1,5 @@
 import type { Page } from '../document/model';
-import { arrowEnds, arrowTangents, connectorPoints, isLine, itemCenter, shapeOutline, type ImageItem, type Item, type Pt, type ShapeItem, type TextItem } from '../document/items';
+import { arrowEnds, arrowTangents, connectorPoints, isLine, itemCenter, shapeInteriorEdges, shapeOutline, type ImageItem, type Item, type Pt, type ShapeItem, type TextItem } from '../document/items';
 import { lineDashArray } from './dash';
 import { paintFormula } from './formula';
 import { paintMindMap } from '../mindmap/paint';
@@ -403,6 +403,10 @@ function paintShape(ctx: CanvasRenderingContext2D, it: ShapeItem): void {
       ctx.fillStyle = it.fill;
       ctx.fill();
       ctx.globalAlpha = 1;
+    }
+    for (const edge of shapeInteriorEdges(it)) {
+      ctx.moveTo(...edge[0]);
+      for (const point of edge.slice(1)) ctx.lineTo(...point);
     }
     ctx.stroke();
     if (it.label?.text) paintLabel(ctx, it);

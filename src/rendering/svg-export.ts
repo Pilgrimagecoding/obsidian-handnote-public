@@ -2,7 +2,7 @@ import type { Page, PageBackground, Stroke } from '../document/model';
 import { pageRenderBox } from './paint';
 import type { GeometryCache } from '../document/geometry-cache';
 import { SvgPathSink, emitGeometry } from '../ink/outline';
-import { arrowEnds, arrowTangents, connectorPoints, isLine, itemCenter, shapeOutline, type Item, type Pt, type ShapeItem } from '../document/items';
+import { arrowEnds, arrowTangents, connectorPoints, isLine, itemCenter, shapeInteriorEdges, shapeOutline, type Item, type Pt, type ShapeItem } from '../document/items';
 import { LINE_HEIGHT, LINK_COLOR, TEXT_PAD, arrowHeadPoints, arrowSize, assetDataUrl, fontFamily, layoutText } from './items-paint';
 import { findLinks } from '../document/links';
 import { emitDashedGeometry, lineDashArray } from './dash';
@@ -54,7 +54,11 @@ function shapeSvg(it: ShapeItem): string {
     return `<rect x="${f2(it.x)}" y="${f2(it.y)}" width="${f2(it.w)}" height="${f2(it.h)}" rx="${f2(r)}" ${fill} ${stroke}${rot}/>${labelSvg(it)}`;
   }
   const pts = shapeOutline(it).map((p) => `${f2(p[0])},${f2(p[1])}`).join(' ');
-  return `<polygon points="${pts}" ${fill} ${stroke}${rot}/>${labelSvg(it)}`;
+  const edges = shapeInteriorEdges(it).map(edge => {
+    const points = edge.map(([x, y]) => `${f2(x)},${f2(y)}`).join(' ');
+    return `<polyline points="${points}" fill="none" ${stroke}${rot}/>`;
+  }).join('');
+  return `<polygon points="${pts}" ${fill} ${stroke}${rot}/>${edges}${labelSvg(it)}`;
 }
 
 function labelSvg(it: ShapeItem): string {

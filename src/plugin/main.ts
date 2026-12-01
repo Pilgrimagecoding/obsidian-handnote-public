@@ -73,8 +73,19 @@ export default class HandNotePlugin extends Plugin {
     // A sync provider may preserve both size and mtime. Its modify event must still invalidate
     // the package checkpoint cache before views compare their revisions.
     this.registerEvent(this.app.vault.on('modify', f => notePackages(this.app).invalidate(f.path)));
-    this.registerEvent(this.app.vault.on('delete', f => notePackages(this.app).invalidate(f.path)));
-    this.registerEvent(this.app.vault.on('rename', (f, old) => { notePackages(this.app).invalidate(old); notePackages(this.app).invalidate(f.path); }));
+    this.registerEvent(this.app.vault.on('delete', f => {
+      notePackages(this.app).invalidate(f.path);
+      if (f.path.endsWith('.handnote')) this.app.saveLocalStorage('handnote:position:' + f.path, null);
+    }));
+    this.registerEvent(this.app.vault.on('rename', (f, old) => {
+      notePackages(this.app).invalidate(old);
+      notePackages(this.app).invalidate(f.path);
+      if (old.endsWith('.handnote')) {
+        const position = this.app.loadLocalStorage('handnote:position:' + old);
+        if (position && f.path.endsWith('.handnote')) this.app.saveLocalStorage('handnote:position:' + f.path, position);
+        this.app.saveLocalStorage('handnote:position:' + old, null);
+      }
+    }));
 
     // Images in notes are vault attachments; load them as blob URLs (same-origin, so PNG export
     // and canvas reads are not blocked by a tainted canvas).
@@ -757,6 +768,7 @@ class HandNoteSettingTab extends PluginSettingTab {
     toggle(containerEl, 'set.finger', 'set.fingerDesc', () => s.editor.fingerDrawing, (v) => (s.editor.fingerDrawing = v));
     toggle(containerEl, 'set.tapGestures', null, () => s.editor.tapGestures, (v) => (s.editor.tapGestures = v));
     toggle(containerEl, 'fingerDoubleTap', 'fingerDoubleTapDesc', () => s.editor.fingerDoubleTapEraser, (v) => (s.editor.fingerDoubleTapEraser = v));
+    toggle(containerEl, 'holdToShape', 'holdToShapeDesc', () => s.editor.holdToShape, (v) => (s.editor.holdToShape = v));
     toggle(containerEl, 'highlighterStraight', 'set.highlighterDesc', () => s.editor.highlighterStraight, (v) => (s.editor.highlighterStraight = v));
     toggle(containerEl, 'mdAutoGroup', 'set.mdAutoGroupDesc', () => s.editor.mdAutoGroup, (v) => (s.editor.mdAutoGroup = v));
     new Setting(containerEl).setName(t('set.eraser')).addSlider((sl) =>

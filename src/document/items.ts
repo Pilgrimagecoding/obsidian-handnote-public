@@ -12,7 +12,7 @@ import type { MapLayoutId, MapThemeId, MindNode } from '../mindmap/model';
 
 export type TextFont = 'sans' | 'serif' | 'mono' | 'hand';
 export type TextAlign = 'left' | 'center' | 'right';
-export type ShapeKind = 'rect' | 'roundrect' | 'ellipse' | 'triangle' | 'diamond' | 'polygon' | 'line' | 'arrow' | 'elbow' | 'curve' | 'polyline';
+export type ShapeKind = 'cuboid' | 'cylinder' | 'cone' | 'pyramid' | 'rect' | 'roundrect' | 'ellipse' | 'triangle' | 'diamond' | 'polygon' | 'line' | 'arrow' | 'elbow' | 'curve' | 'polyline';
 export const LINE_KINDS: readonly ShapeKind[] = ['line', 'arrow', 'elbow', 'curve', 'polyline'];
 export type ArrowHead = 'open' | 'filled';
 
@@ -430,13 +430,52 @@ export function shapeTouchesCircle(it: ShapeItem, x: number, y: number, r: numbe
     const q = poly[(i + 1) % poly.length];
     if (distToSegment(lx, ly, p[0], p[1], q[0], q[1]) <= pad) return true;
   }
+  for (const edge of shapeInteriorEdges(it)) {
+    for (let i = 1; i < edge.length; i++) {
+      if (distToSegment(lx, ly, ...edge[i - 1], ...edge[i]) <= pad) return true;
+    }
+  }
   return !!it.fill && lx >= it.x && lx <= it.x + it.w && ly >= it.y && ly <= it.y + it.h;
+}
+
+/** Half of an elliptical rim, from right to left, in page coordinates. */
+function rim(it: ShapeItem, cy: number, depth: number, n: number): Pt[] {
+  return Array.from({ length: n + 1 }, (_, i) => {
+    const angle = i * Math.PI / n;
+    return [it.x + it.w * (1 + Math.cos(angle)) / 2, it.y + it.h * (cy + depth * Math.sin(angle))];
+  });
+}
+
+/** Visible internal edges of the projected solid. Only the silhouette receives the fill. */
+export function shapeInteriorEdges(it: ShapeItem): Pt[][] {
+  const { x, y, w, h } = it;
+  switch (it.kind) {
+    case 'cuboid':
+      return [[[x, y + .24*h], [x + .72*w, y + .24*h], [x + w, y]],
+              [[x + .72*w, y + .24*h], [x + .72*w, y + h]]];
+    case 'pyramid':
+      return [[[x + .51*w, y], [x + .66*w, y + h]]];
+    case 'cylinder':
+      return [rim(it, .13, .13, 48)];
+    case 'cone':
+      return [rim(it, .87, -.13, 48)];
+    default:
+      return [];
+  }
 }
 
 /** Closed outline polygon of a box shape (unrotated page units); ellipses are sampled with `n` points. */
 export function shapeOutline(it: ShapeItem, n = 48): Pt[] {
   const { x, y, w, h } = it;
   switch (it.kind) {
+    case 'cuboid':
+      return [[x, y + .24*h], [x + .28*w, y], [x + w, y], [x + w, y + .76*h], [x + .72*w, y + h], [x, y + h]];
+    case 'pyramid':
+      return [[x + .51*w, y], [x + w, y + .73*h], [x + .66*w, y + h], [x, y + .78*h]];
+    case 'cylinder':
+      return [...rim(it, .13, -.13, n).reverse(), ...rim(it, .87, .13, n)];
+    case 'cone':
+      return [[x + w/2, y], ...rim(it, .87, .13, n)];
     case 'ellipse': {
       const out: Pt[] = [];
       for (let i = 0; i < n; i++) {

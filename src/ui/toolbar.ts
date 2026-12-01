@@ -447,6 +447,7 @@ export class Toolbar {
     const groups: ShapeKind[][] = [
       ['line', 'arrow', 'curve', 'elbow'],
       ['rect', 'ellipse', 'triangle', 'diamond', 'roundrect'],
+      ['cuboid', 'cylinder', 'cone', 'pyramid'],
     ];
     const labels: Record<string, string> = {
       line: 'shapeLine',
@@ -458,6 +459,7 @@ export class Toolbar {
       triangle: 'shapeTriangle',
       diamond: 'shapeDiamond',
       roundrect: 'shapeRoundrect',
+      cuboid: 'shapeCuboid', cylinder: 'shapeCylinder', cone: 'shapeCone', pyramid: 'shapePyramid',
     };
     groups.forEach((grp, gi) => {
       if (gi) this.sep();

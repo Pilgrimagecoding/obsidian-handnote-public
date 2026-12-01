@@ -120,6 +120,7 @@ export interface EditorSettings {
   /** Extend the live stroke with PointerEvent.getPredictedEvents() where available. */
   usePrediction: boolean;
   /** A highlighter stroke that is nearly straight becomes an exactly straight one (0.12, like GoodNotes). */
+  holdToShape: boolean;
   highlighterStraight: boolean;
   /** Ink on Markdown: strokes written in quick succession next to each other become one group. */
   mdAutoGroup: boolean;
@@ -180,6 +181,7 @@ export function defaultEditorSettings(): EditorSettings {
     subbarOpen: true,
     fingerDrawing: false,
     usePrediction: false,
+    holdToShape: true,
     highlighterStraight: true,
     mdAutoGroup: true,
     tapGestures: true,
@@ -194,7 +196,7 @@ export function defaultEditorSettings(): EditorSettings {
 const TOOLS: Tool[] = ['fountain', 'pencil', 'ballpoint', 'highlighter', 'eraser', 'text', 'image', 'shape', 'lasso', 'laser', 'hand'];
 const INK: InkTool[] = ['fountain', 'pencil', 'ballpoint', 'highlighter'];
 const BGS: BackgroundKind[] = ['blank', 'ruled', 'grid', 'dots'];
-const SHAPES: ShapeKind[] = ['rect', 'roundrect', 'ellipse', 'triangle', 'diamond', 'line', 'arrow', 'elbow', 'curve'];
+const SHAPES: ShapeKind[] = ['cuboid', 'cylinder', 'cone', 'pyramid', 'rect', 'roundrect', 'ellipse', 'triangle', 'diamond', 'line', 'arrow', 'elbow', 'curve'];
 const DASHES: StrokeDash[] = ['solid', 'dash', 'dot'];
 
 function dash(v: unknown): StrokeDash {
@@ -302,6 +304,7 @@ export function sanitizeEditorSettings(raw: unknown): EditorSettings {
     fingerDrawing: r.fingerDrawing === true,
     // v0.1 → v0.2 migration: predicted ink is reset to OFF (default) until device data shows it helps
     usePrediction: r.fountainVariant === undefined ? false : r.usePrediction === true,
+    holdToShape: r.holdToShape !== false,
     highlighterStraight: r.highlighterStraight !== false,
     mdAutoGroup: r.mdAutoGroup !== false,
     tapGestures: r.tapGestures !== false,

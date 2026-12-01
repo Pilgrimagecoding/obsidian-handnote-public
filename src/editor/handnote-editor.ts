@@ -35,7 +35,7 @@ import { boardExtent, convertPagesToBoard, defaultBoardBackground, framesInOrder
 import { confirmInEditor } from '../ui/ai-panels';
 import { roughBounds, strokesIn } from '../rendering/board-index';
 import { documentBounds, layoutPages, pageRenderBox, paintBoard, paintInkStroke, paintPageContent, paintPaper, renderPageToCanvas, type PageRect } from '../rendering/paint';
-import { LINE_HEIGHT, TEXT_PAD, assetDataUrl, fitTextBox, linkAt, onImageLoaded, pencilFill, primeImage, registerAssets } from '../rendering/items-paint';
+import { LINE_HEIGHT, TEXT_PAD, assetDataUrl, paintItem, fitTextBox, linkAt, onImageLoaded, pencilFill, primeImage, registerAssets } from '../rendering/items-paint';
 import { emitDashedGeometry } from '../rendering/dash';
 import { DocError, docOutline, docPageReady, onDocLayerReady, registerSources, setDocPaintText, type OutlineItem } from '../rendering/doc-layer';
 import { documentPages } from '../import/pages';
@@ -79,7 +79,18 @@ import { pressureVerdict, quantile } from '../input/diagnostics';
 import { DEFAULT_PEN_PARAMS, EXPERIMENTAL_FOUNTAIN } from '../ink/presets';
 import { ObjectController } from './objects';
 
+export interface ReadingPosition {
+  pageId: string;
+  pageIndex: number;
+  board: boolean;
+  x: number;
+  y: number;
+  zoom: number;
+}
+
 export interface EditorHost {
+  loadPosition?(): ReadingPosition | null;
+  savePosition?(position: ReadingPosition): void;
   /** Obsidian Platform.isMobileApp (input-mode Auto detection). */
   isMobileApp?: boolean;
   /** Show a short message (Obsidian Notice); the editor falls back to its own toast. */
@@ -145,6 +156,7 @@ interface ActiveStroke {
   drawnStable: number; // stable samples already painted
   predicted: InputSample[];
   drawShape: boolean;
+  hold?: { x: number; y: number; deadline: number; armed: boolean; preview?: ShapeItem };
   dash: StrokeDash;
 }
 
@@ -270,6 +282,8 @@ export class HandNoteEditor {
   private toolBeforeHand: Tool | null = null;
   private pointerInside = false;
   private hiddenCam: Camera | null = null;
+  private positionTimer = 0;
+  private positionReady = false;
 
   private rafId = 0;
   /** when the last ink stroke ended (a hand touch right after writing is not a tap on text) */
@@ -469,7 +483,6 @@ export class HandNoteEditor {
     this.resizeObs.observe(this.viewport);
     this.watchPixelRatio();
     this.onResize();
-    this.fitWidth(0);
     this.updateToolbar();
     this.updateHud();
   }
@@ -552,6 +565,7 @@ export class HandNoteEditor {
 
   /** Commit any in-progress stroke (call before saving / when the app goes to background). */
   commitPending(): void {
+    this.flushPosition();
     // Router reset commits the stroke owned by the router and forgets every contact (a contact
     // whose pointerup is lost while the app is suspended must not block navigation later).
     this.router.reset();
@@ -1063,6 +1077,7 @@ export class HandNoteEditor {
   private onResize(): void {
     const r = this.viewport.getBoundingClientRect();
     if (r.width < 2 || r.height < 2) {
+      this.flushPosition();
       // Hidden (background tab, collapsed pane): release canvas memory. iPadOS limits the total
       // canvas memory of a web view, and Obsidian keeps background tabs alive.
       this.commitPending();
@@ -1089,8 +1104,15 @@ export class HandNoteEditor {
     this.dpr = dpr;
     this.measureSnap(r);
     this.placeCanvases();
-    if (first) this.fitWidth(0);
-    else this.setCamera(this.cam);
+    if (first) {
+      const pos = this.host.loadPosition?.();
+      if (pos && pos.board === this.boardMode && Number.isFinite(pos.x) && Number.isFinite(pos.y) && Number.isFinite(pos.zoom) && pos.zoom > 0 && Number.isInteger(pos.pageIndex)) {
+        const page = this.rects.find(r => r.page.id === pos.pageId) ?? this.rects[Math.max(0, Math.min(this.rects.length - 1, pos.pageIndex))];
+        if (page) this.setCamera({ x: page.x + pos.x, y: page.y + pos.y, zoom: pos.zoom });
+        else this.fitWidth(0);
+      } else this.fitWidth(0);
+      this.positionReady = true;
+    } else this.setCamera(this.cam);
     this.renderScene();
   }
 
@@ -1166,10 +1188,26 @@ export class HandNoteEditor {
     return Math.round((Math.max(this.viewW, this.viewH) * SCENE_OVERSCAN) / 8) * 8;
   }
 
+  private flushPosition(): void {
+    if (!this.positionTimer) return;
+    window.clearTimeout(this.positionTimer);
+    this.positionTimer = 0;
+    const page = this.rects[this.currentPageIndex()];
+    if (page && this.viewW > 0) this.host.savePosition?.({
+      pageId: page.page.id, pageIndex: page.index, board: this.boardMode,
+      x: this.cam.x - page.x, y: this.cam.y - page.y, zoom: this.cam.zoom,
+    });
+  }
+
   private setCamera(c: Camera): void {
     this.lastCamChangeAt = performance.now();
-    const prevZoom = this.cam.zoom;
+    const previous = this.cam;
+    const prevZoom = previous.zoom;
     this.cam = this.boardMode ? constrainBoardCamera(c) : constrainCamera(c, { w: this.viewW, h: this.viewH }, this.bounds);
+    if (this.host.savePosition && this.positionReady && this.viewW && !this.positionTimer &&
+        (previous.x !== this.cam.x || previous.y !== this.cam.y || prevZoom !== this.cam.zoom)) {
+      this.positionTimer = window.setTimeout(() => this.flushPosition(), 300);
+    }
     if (this.boardMode && this.cam.zoom !== prevZoom && !this.zoomLabelRaf) {
       this.zoomLabelRaf = window.requestAnimationFrame(() => {
         this.zoomLabelRaf = 0;
@@ -1304,6 +1342,19 @@ export class HandNoteEditor {
     const a = this.active;
     if (!a) return;
     const t0 = performance.now();
+    const hold = a.hold;
+    if (hold?.preview) return;
+    if (hold && t0 >= hold.deadline) {
+      hold.deadline = Infinity;
+      const shape = recognizeInk(a.builder.rawSamples, a.builder.commitGeometry(), a.builder.ctx.zoom);
+      if (shape && shape.kind !== 'polyline' && shape.kind !== 'curve') {
+        hold.preview = this.shapeItemFrom(a, shape);
+        this.clearActive();
+        this.activeTransform(this.activeTailCtx, a.page);
+        paintItem(this.activeTailCtx, hold.preview);
+        return;
+      }
+    }
     if (a.dash !== 'solid') {
       this.renderActiveDashed(a);
       this.perf.render.push(performance.now() - t0);
@@ -2035,6 +2086,8 @@ export class HandNoteEditor {
       ink: INK_PIPELINE,
     });
     this.active = {
+      hold: this.settings.holdToShape && !this.settings.drawShape && tool !== 'highlighter' && (e.pointerType === 'pen' || e.pointerType === 'mouse')
+        ? { x: e.clientX, y: e.clientY, deadline: Infinity, armed: false } : undefined,
       pointerId: e.pointerId,
       builder,
       page,
@@ -2088,6 +2141,13 @@ export class HandNoteEditor {
     if (e.pointerType === 'pen') this.perf.pressure.push(e.pressure);
     this.diagnostics.sample(e.timeStamp, e.pressure, e.pointerType);
     a.builder.add(s);
+    const hold = a.hold;
+    if (hold && !hold.preview && Math.hypot(e.clientX - hold.x, e.clientY - hold.y) >= (hold.armed ? 4 : 20)) {
+      hold.armed = true;
+      hold.x = e.clientX;
+      hold.y = e.clientY;
+      hold.deadline = performance.now() + 550;
+    }
   }
 
   /**
@@ -2169,6 +2229,13 @@ export class HandNoteEditor {
     a.predicted = [];
     const samples = a.builder.rawSamples.map(quantizeSample);
     if (samples.length === 0) {
+      this.clearActive();
+      return;
+    }
+    if (a.hold?.preview) {
+      const page = a.page.page;
+      this.diagnostics.strokeEnd(a.t0 + samples[samples.length - 1].t, null);
+      this.pushOp({ kind: 'set-items', pageId: page.id, before: page.items, after: [...page.items, a.hold.preview] });
       this.clearActive();
       return;
     }

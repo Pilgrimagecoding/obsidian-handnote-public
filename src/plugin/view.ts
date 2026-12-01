@@ -139,7 +139,7 @@ export class HandNoteView extends FileView {
     this.baseRevision = doc.revision;
     this.lastWrittenRevision = doc.revision;
     this.dirty = false;
-    this.mountEditor(doc);
+    this.mountEditor(doc, file);
     await this.checkJournal(doc);
   }
 
@@ -160,10 +160,12 @@ export class HandNoteView extends FileView {
     });
   }
 
-  private mountEditor(doc: HandNoteDocument): void {
+  private mountEditor(doc: HandNoteDocument, file: TFile): void {
     this.plugin.handFont?.attach(this.contentEl.ownerDocument);
     this.editor = new HandNoteEditor(this.contentEl, doc, this.plugin.settings.editor, {
       isMobileApp: Platform.isMobileApp,
+      loadPosition: () => this.app.loadLocalStorage('handnote:position:' + file.path),
+      savePosition: position => this.app.saveLocalStorage('handnote:position:' + file.path, position),
       notify: (msg) => new Notice(msg, 4000),
       onChange: () => this.markDirty(),
       onSettingsChange: (s) => {
