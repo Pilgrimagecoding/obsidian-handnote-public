@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fix typing in a Markdown note on macOS, Windows and Linux while its ink is shown: the text stays editable under the ink, a mouse click places the caret (a drag still draws), and the keyboard types at the caret.
+
 ## 0.12.6 — 2026-11-21
 
 - Link between HandNote files and other vault notes with `[[Sketch.handnote]]`, a note picker, tap-to-open links and an Insert link command.

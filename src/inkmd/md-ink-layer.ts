@@ -51,7 +51,9 @@ import type { InkFileStore, InkStatus } from './ink-file';
  *   a MutationObserver (Obsidian may set them again); and a "shield" — the ink's clip element takes
  *   the pointer, so a hit test under the Pencil finds no text at all. A finger tap is passed on:
  *   links, checkboxes… are clicked; on text the editor becomes editable and the caret goes there
- *   (keyboard), until the Pencil comes back;
+ *   (keyboard), until the Pencil comes back. On a computer (no Scribble) only the shield is used:
+ *   the text stays editable under it, a mouse click places the caret (a drag draws), and the
+ *   keyboard types while the ink is shown;
  * - zoom: the editor box is scaled (CodeMirror supports transformed editors and maps taps
  *   correctly), so text and ink grow together. During a pinch only a cheap preview transform of
  *   the editor box is applied (one composited layer); the real zoom is set once when the fingers
@@ -80,6 +82,8 @@ const TEXT_INPUTS = new Set(['', 'text', 'search', 'url', 'email', 'tel', 'numbe
 const MAX_FLING = 4;
 /** After a stroke, a click on a link under it is not followed (ms). */
 const CLICK_GUARD_MS = 450;
+/** A mouse press that moves less than this (px) before it lifts is a click (the caret), not ink. */
+const MOUSE_CLICK_SLOP = 4;
 /** Re-check anchor lines this long after the last edit (ms). */
 const ANCHOR_CHECK_MS = 2500;
 
@@ -252,6 +256,15 @@ export class MdInkLayer {
   private editable = true;
   /** a finger tap made the text editable while an ink tool is selected */
   private typing = false;
+  /**
+   * The text is made read-only under an ink tool only on iPad / phones, where the system writes
+   * into editable text under a stylus (Scribble) and the shield alone does not stop it. On a
+   * computer the shield keeps the mouse and pen on the ink; the text stays editable under it, so
+   * the keyboard types at the caret while the ink is shown.
+   */
+  private readonly lockText = Platform.isMobile;
+  /** a left mouse press held back: a drag draws (from where it was pressed), a click places the caret */
+  private mouseClick: { e: PointerEvent; x: number; y: number } | null = null;
   /** live canvas rectangle (the visible part when the stroke started), scroll-content px (or over the note: see cv) */
   private lv = { left: 0, top: 0, w: 0, h: 0, dpr: 1, ov: false, ol: 0, ot: 0 };
   /** content size last given to the clip */
@@ -468,11 +481,13 @@ export class MdInkLayer {
   private setEditable(on: boolean, viewGone = false): void {
     if (this.editable === on) return;
     this.editable = on;
-    this.md.contentEl.toggleClass('hn-ink-locked', !on);
     // the shield: the clip takes pen and finger, so nothing editable is under the Pencil
     this.clip.toggleClass('hn-ink-shield', !on);
     // no native scrolling of the note while the shield is up (set on the scroll container itself)
     this.view.scrollDOM.toggleClass('hn-ink-noscroll', !on);
+    // a computer: no Scribble, the text stays editable under the shield (see lockText)
+    if (!this.lockText) return;
+    this.md.contentEl.toggleClass('hn-ink-locked', !on);
     for (const el of Array.from(this.md.contentEl.querySelectorAll<HTMLElement>('.inline-title, .metadata-container'))) {
       if (on) el.removeAttribute('inert');
       else el.setAttribute('inert', '');
@@ -1553,7 +1568,15 @@ export class MdInkLayer {
     this.on(sc, 'pointermove', (e) => this.pointerMove(e), cap);
     this.on(sc, 'pointerup', (e) => this.pointerEnd(e, false), cap);
     this.on(sc, 'pointercancel', (e) => this.pointerEnd(e, true), cap);
-    this.on(sc, 'lostpointercapture', (e) => this.router.lostCapture(e.pointerId, e.timeStamp), { capture: true });
+    this.on(
+      sc,
+      'lostpointercapture',
+      (e) => {
+        if (this.mouseClick?.e.pointerId === e.pointerId) this.mouseClick = null;
+        this.router.lostCapture(e.pointerId, e.timeStamp);
+      },
+      { capture: true },
+    );
     // with the shield up, no touch reaches the browser (no native scrolling, selection, loupe or
     // Scribble): the router pans and zooms, exactly as in a HandNote note. Without it (text tool,
     // typing) touches are native; two fingers still zoom.
@@ -1633,18 +1656,57 @@ export class MdInkLayer {
     if (e.pointerType === 'pen') this.probe(e);
     if (!this.nav?.base) this.vpRect = this.view.scrollDOM.getBoundingClientRect();
     this.inertia = null;
+    // a mouse has no finger to tap the text with: a click places the caret (as a finger tap does),
+    // a drag draws — held back until the pointer moves or lifts
+    if (e.pointerType === 'mouse' && e.button === 0 && this.clickPlacesCaret()) {
+      this.mouseClick = { e, x: e.clientX, y: e.clientY };
+      this.capture(e.pointerId);
+      return;
+    }
+    this.routeDown(e);
+  }
+
+  private routeDown(e: PointerEvent): void {
     this.evt = e;
     const owner = this.router.down(this.normalize(e));
     this.evt = null;
-    if (owner === null) return;
+    if (owner !== null) this.capture(e.pointerId);
+  }
+
+  private capture(id: number): void {
     try {
-      this.view.scrollDOM.setPointerCapture(e.pointerId);
+      this.view.scrollDOM.setPointerCapture(id);
     } catch {
       /* synthetic events cannot be captured */
     }
   }
 
+  /** Tools for which a mouse click on the note places the caret: the pens and the hand (not the lasso and the object tools, whose click opens or makes an object; not the eraser and laser, which act on a click). */
+  private clickPlacesCaret(): boolean {
+    const tl = this.tool;
+    return !this.readOnly && (isInkTool(tl) || tl === 'hand');
+  }
+
+  /** A held-back mouse press: true while it is still undecided (the event is consumed). */
+  private holdMouse(e: PointerEvent, end: 'move' | 'up' | 'cancel'): boolean {
+    const m = this.mouseClick;
+    if (!m || m.e.pointerId !== e.pointerId) return false;
+    e.preventDefault();
+    e.stopPropagation();
+    if (end === 'move') {
+      if (Math.hypot(e.clientX - m.x, e.clientY - m.y) < MOUSE_CLICK_SLOP) return true;
+      // a drag: the router gets the press where it began, then this move
+      this.mouseClick = null;
+      this.routeDown(m.e);
+      return false;
+    }
+    this.mouseClick = null;
+    if (end === 'up') this.fingerTap(m.x, m.y);
+    return true;
+  }
+
   private pointerMove(e: PointerEvent): void {
+    if (this.holdMouse(e, 'move')) return;
     if (this.router.ownerOf(e.pointerId) === undefined) return;
     e.preventDefault();
     e.stopPropagation();
@@ -1654,6 +1716,7 @@ export class MdInkLayer {
   }
 
   private pointerEnd(e: PointerEvent, cancelled: boolean): void {
+    if (this.holdMouse(e, cancelled ? 'cancel' : 'up')) return;
     if (this.router.ownerOf(e.pointerId) === undefined) return;
     e.stopPropagation();
     this.evt = e;
@@ -1855,6 +1918,13 @@ export class MdInkLayer {
     }
     const pos = this.view.posAtCoords({ x, y });
     if (pos === null) return;
+    if (!this.lockText) {
+      // a computer: the text is editable under the shield — the caret goes there and the keyboard
+      // types, while the mouse and pen go on writing ink
+      this.view.dispatch({ selection: { anchor: pos } });
+      this.view.focus();
+      return;
+    }
     this.typing = true;
     this.applyLock();
     this.view.dispatch({ selection: { anchor: pos } });
