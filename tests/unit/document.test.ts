@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   HandNoteParseError,
+  NotebookStrokeCache,
   decodeSamples,
   encodeSamples,
   parseDocument,
@@ -70,6 +71,29 @@ test('document serialize/parse roundtrip is lossless for stored data', () => {
   // one stroke per line
   const strokeLines = text.split('\n').filter((l) => l.startsWith('{"id":"s'));
   assert.equal(strokeLines.length, 3);
+});
+
+test('cached notebook saves match fresh serialization after edits, undo and reload', async () => {
+  const doc = sampleDoc();
+  const cache = new NotebookStrokeCache();
+  const history = new History();
+  const page = doc.pages[0];
+  const before = page.strokes.slice();
+  const added = makeStroke(samplePath(line(3, 5, 20, 40), { durationMs: 90 }));
+  added.geom = { xs: [3, 20], ys: [5, 40], rs: [1, 2] };
+  const check = () => assert.equal(serializeDocument(doc, cache), serializeDocument(doc));
+  await cache.prepare(doc);
+  check();
+  history.push(doc, { kind: 'set-strokes', pageId: page.id, before,
+    after: [{ ...before[0], g: 'group1', color: '#abcdef' }, added] });
+  doc.revision++;
+  check();
+  history.undo(doc);
+  check();
+  history.redo(doc);
+  check();
+  const saved = serializeDocument(doc, cache);
+  assert.equal(serializeDocument(parseDocument(saved).doc), saved);
 });
 
 test('damaged (truncated) file is recovered stroke by stroke', () => {

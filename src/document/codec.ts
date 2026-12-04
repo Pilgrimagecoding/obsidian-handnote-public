@@ -319,7 +319,39 @@ function pageHeaderJson(page: Page): Record<string, unknown> {
   return { id: page.id, width: page.width, height: page.height, background: page.background, ...(page.doc ? { doc: { src: page.doc.src, n: page.doc.n } } : {}), ...(page.bookmark ? { bookmark: true } : {}) };
 }
 
-export function serializeDocument(doc: HandNoteDocument): string {
+/**
+ * The notebook editor replaces committed strokes on edits (also the contract of GeometryCache).
+ * Each view owns its cache. Other codec callers can still serialize arbitrary mutable documents.
+ */
+export class NotebookStrokeCache {
+  private readonly lines = new WeakMap<Stroke, string>();
+
+  line(stroke: Stroke): string {
+    let line = this.lines.get(stroke);
+    if (line === undefined) {
+      line = strokeToJson(stroke);
+      this.lines.set(stroke, line);
+    }
+    return line;
+  }
+
+  /** Split first-time encoding of a dense notebook across turns so input can run between batches. */
+  async prepare(doc: HandNoteDocument): Promise<void> {
+    let start = performance.now();
+    for (const page of doc.pages) {
+      for (const stroke of page.strokes) {
+        if (this.lines.has(stroke)) continue;
+        this.line(stroke);
+        if (performance.now() - start >= 5) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+          start = performance.now();
+        }
+      }
+    }
+  }
+}
+
+export function serializeDocument(doc: HandNoteDocument, cache?: NotebookStrokeCache): string {
   const sources = referencedSources(doc);
   const header = {
     format: FORMAT_ID,
@@ -341,7 +373,7 @@ export function serializeDocument(doc: HandNoteDocument): string {
     const ph = JSON.stringify(pageHeaderJson(page));
     lines.push(ph.slice(0, -1) + ',"strokes":[');
     page.strokes.forEach((s, si) => {
-      lines.push(strokeToJson(s) + (si < page.strokes.length - 1 ? ',' : ''));
+      lines.push((cache ? cache.line(s) : strokeToJson(s)) + (si < page.strokes.length - 1 ? ',' : ''));
     });
     const items = page.items ?? [];
     if (items.length) {

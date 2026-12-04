@@ -25,6 +25,7 @@ export const LEGACY_MD_INK_VIEW = 'handnote-markdown-ink';
 export class MdInkManager {
   private views = new Set<EditorView>();
   private layers = new Map<EditorView, MdInkLayer>();
+  private closingLayers = new Map<MdInkLayer, Promise<void>>();
   private buttons = new Map<MarkdownView, HTMLElement>();
   private toggleQueue: Promise<void> = Promise.resolve();
   /** the file each tab last opened (its ink shown automatically once; then the user's choice stands) */
@@ -98,8 +99,12 @@ export class MdInkManager {
         for (const l of this.layers.values()) if (l.storePath === f.path) void l.externalChange();
       }),
     );
-    // a renamed / moved note keeps its annotations; a deleted note's annotations are kept (never
-    // deleted automatically)
+    plugin.registerEvent(plugin.app.vault.on('delete', (file) => {
+      if (!(file instanceof TFile) || !isMarkdownPath(file.path)) return;
+      const path = file.path;
+      this.renameQueue = this.renameQueue.then(() => this.trashAnnotations(file, path))
+        .catch((e) => console.warn('HandNote: could not move annotations to trash', e));
+    }));
     plugin.registerEvent(
       plugin.app.vault.on('rename', (f, oldPath) => {
         const next = f.path;
@@ -306,7 +311,34 @@ export class MdInkManager {
     if (!l) return;
     this.layers.delete(ev);
     this.setButton(l.md, false);
-    await l.close(viewGone);
+    const finished = l.close(viewGone);
+    this.closingLayers.set(l, finished);
+    try { await finished; } finally { this.closingLayers.delete(l); }
+  }
+
+  private async trashAnnotations(file: TFile, mdPath: string): Promise<void> {
+    const { vault } = this.plugin.app;
+    if (vault.getAbstractFileByPath(mdPath)) return;
+    for (const [view, layer] of this.layers) {
+      if (layer.file === file) await this.close(view);
+    }
+    // A tab may already be closing and flushing its last stroke when the delete event arrives.
+    for (const [layer, finished] of this.closingLayers) {
+      if (layer.file === file) await finished;
+    }
+    for (const path of [annotationPath(mdPath), legacyAnnotationPath(mdPath)]) {
+      const sidecar = vault.getAbstractFileByPath(path);
+      if (!(sidecar instanceof TFile)) continue;
+      const raw = await vault.adapter.read(path);
+      const end = raw.indexOf('\n');
+      if (end < 0) continue;
+      let header;
+      try { header = JSON.parse(raw.slice(0, end).replace(/,\s*$/, '') + '}'); }
+      catch { continue; }
+      if (header.format !== 'obsidian-handnote' || header.annotates !== mdPath) continue;
+      if (vault.getAbstractFileByPath(mdPath) || vault.getAbstractFileByPath(path) !== sidecar) continue;
+      await vault.trash(sidecar, false);
+    }
   }
 
   private async moveAnnotations(oldMd: string, newMd: string, file: TFile): Promise<void> {

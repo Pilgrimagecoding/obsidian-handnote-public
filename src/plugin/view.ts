@@ -2,7 +2,7 @@ import { notePackages, bindPackageSources } from '../storage/note-package';
 import { FileView, Modal, Notice, Platform, TFile, setIcon, type WorkspaceLeaf } from 'obsidian';
 import { imageMime } from './mime';
 import { HandNoteEditor } from '../editor/handnote-editor';
-import { parseDocument, serializeDocument } from '../document/codec';
+import { NotebookStrokeCache, parseDocument, serializeDocument } from '../document/codec';
 import { createDocument, defaultBackground, newId, paperById, type HandNoteDocument } from '../document/model';
 import { conflictCopyPath, decideExternalChange, decideSave } from '../storage/sync-guard';
 import type HandNotePlugin from './main';
@@ -26,6 +26,7 @@ const JOURNAL_DELAY_MS = 400;
 export class HandNoteView extends FileView {
   editor: HandNoteEditor | null = null;
   private doc: HandNoteDocument | null = null;
+  private readonly strokeCache = new NotebookStrokeCache();
   private baseRevision = 0;
   private lastWrittenRevision = -1;
   private dirty = false;
@@ -330,7 +331,7 @@ export class HandNoteView extends FileView {
     doc.revision = newRev;
     doc.modified = Date.now();
     doc.device = this.plugin.settings.deviceId;
-    const text = serializeDocument(doc);
+    const text = serializeDocument(doc, this.strokeCache);
     let raced: string | null = null;
     if (await notePackages(this.app).isPacked(file.path)) await notePackages(this.app).write(file.path, text, disk ?? '');
     else await this.app.vault.process(file, (current) => {
@@ -371,12 +372,14 @@ export class HandNoteView extends FileView {
     const file = this.file;
     if (!doc || !file || !this.dirty) return;
     try {
+      await this.strokeCache.prepare(doc);
+      if (this.doc !== doc || this.file !== file || !this.dirty) return;
       await this.plugin.recovery.writeJournal({
         path: file.path,
         docId: doc.id,
         baseRevision: this.baseRevision,
         savedAt: Date.now(),
-        content: serializeDocument(doc),
+        content: serializeDocument(doc, this.strokeCache),
       });
     } catch (e) {
       console.warn('HandNote journal write failed', e);

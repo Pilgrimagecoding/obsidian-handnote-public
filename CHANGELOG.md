@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.12.8 — 2026-12-04
+
+- Dense handwritten pages show existing ink sooner. You can start writing as soon as the page appears. HandNote prioritizes the first stroke, refines older strokes while the pen is idle, and reuses saved stroke data during autosave.
+- Deleting a Markdown note moves its associated annotation canvas into the vault’s `.trash` folder. This also works with the older `HandNote annotations` folder. HandNote checks which note owns the canvas and waits for a closing annotation tab to finish saving.
+
+[Release notes](docs/release-notes/0.12.8.md).
+
 ## 0.12.7 — 2026-12-01
 
 - Reopen a handwritten notebook at the last page, offset and zoom on the current device.

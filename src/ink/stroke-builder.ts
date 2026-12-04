@@ -1050,11 +1050,11 @@ const SIMPLIFY_SPAN = 48;
 
 /**
  * Drop the points of the drawn geometry that lie on the straight segment between their neighbours
- * (centerline within 0.015 units, radius within 0.01): the outline is unchanged to well under a
+ * (default centerline tolerance 0.008 units, radius 0.01): the outline is unchanged to well under a
  * pixel even at 2400 %, and the file is several times smaller (the builder emits a point about
  * every screen pixel).
  */
-export function simplifyGeometry(g: { xs: ArrayLike<number>; ys: ArrayLike<number>; rs: ArrayLike<number> }): { xs: number[]; ys: number[]; rs: number[] } {
+export function simplifyGeometry(g: { xs: ArrayLike<number>; ys: ArrayLike<number>; rs: ArrayLike<number> }, xyTolerance = SIMPLIFY_TOL, radiusTolerance = SIMPLIFY_RTOL): { xs: number[]; ys: number[]; rs: number[] } {
   const n = g.xs.length;
   const xs: number[] = [];
   const ys: number[] = [];
@@ -1066,18 +1066,19 @@ export function simplifyGeometry(g: { xs: ArrayLike<number>; ys: ArrayLike<numbe
     rs.push(g.rs[i]);
   };
   keep(0);
+  const toleranceSq = xyTolerance * xyTolerance;
   let a = 0;
   while (a < n - 1) {
     // extend the segment a→b as far as every point between stays on it
     let b = a + 1;
-    while (b + 1 < n && b + 1 - a <= SIMPLIFY_SPAN && fits(g, a, b + 1)) b++;
+    while (b + 1 < n && b + 1 - a <= SIMPLIFY_SPAN && fits(g, a, b + 1, toleranceSq, radiusTolerance)) b++;
     keep(b);
     a = b;
   }
   return { xs, ys, rs };
 }
 
-function fits(g: { xs: ArrayLike<number>; ys: ArrayLike<number>; rs: ArrayLike<number> }, a: number, b: number): boolean {
+function fits(g: { xs: ArrayLike<number>; ys: ArrayLike<number>; rs: ArrayLike<number> }, a: number, b: number, xyToleranceSq: number, radiusTolerance: number): boolean {
   const ax = g.xs[a];
   const ay = g.ys[a];
   const dx = g.xs[b] - ax;
@@ -1094,9 +1095,9 @@ function fits(g: { xs: ArrayLike<number>; ys: ArrayLike<number>; rs: ArrayLike<n
     prevT = t;
     const ex = px - dx * t;
     const ey = py - dy * t;
-    if (ex * ex + ey * ey > SIMPLIFY_TOL * SIMPLIFY_TOL) return false;
+    if (ex * ex + ey * ey > xyToleranceSq) return false;
     const r = g.rs[a] + (g.rs[b] - g.rs[a]) * t;
-    if (Math.abs(r - g.rs[i]) > SIMPLIFY_RTOL) return false;
+    if (Math.abs(r - g.rs[i]) > radiusTolerance) return false;
   }
   return true;
 }

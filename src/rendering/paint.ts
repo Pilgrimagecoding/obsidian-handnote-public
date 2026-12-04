@@ -4,7 +4,7 @@ import { BOARD_MARGIN, boardExtent, type Bounds } from '../document/board';
 import { paintStrokesSimplified, roughBounds, strokesIn, useSimplified } from './board-index';
 import type { GeometryCache } from '../document/geometry-cache';
 import { CanvasPathSink, emitGeometry } from '../ink/outline';
-import type { StrokeGeometry } from '../ink/stroke-builder';
+import { simplifyGeometry, type StrokeGeometry } from '../ink/stroke-builder';
 import { paintItemsAbove, paintItemsBelow, pencilFill } from './items-paint';
 import { emitDashedGeometry } from './dash';
 
@@ -62,6 +62,19 @@ export function strokePath(g: StrokeGeometry): Path2D {
     pathCache.set(g, p);
   }
   return p;
+}
+
+/** A transient, device-resolution outline for the opening frame of a dense notebook. */
+function screenInkPath(s: Stroke, g: StrokeGeometry, scale: number, paths?: Map<StrokeGeometry, Path2D>): Path2D {
+  if (!scale || s.dash || g.xs.length < 12) return inkPath(s, g);
+  const hit = paths?.get(g);
+  if (hit) return hit;
+  const tolerance = 0.18 / scale;
+  const compact = simplifyGeometry(g, tolerance, tolerance / 2);
+  const path = new Path2D();
+  emitGeometry(new CanvasPathSink(path), { ...g, ...compact });
+  paths?.set(g, path);
+  return path;
 }
 
 const dashCache = { dash: new WeakMap<StrokeGeometry, Path2D>(), dot: new WeakMap<StrokeGeometry, Path2D>() };
@@ -166,6 +179,8 @@ export function paintPattern(ctx: CanvasRenderingContext2D, w: number, h: number
 export interface PaintOptions {
   /** Visible region in page-local coordinates; strokes outside are skipped. */
   clip?: [number, number, number, number];
+  /** Device pixels per page unit, only for the initial approximation of a dense page. */
+  previewScale?: number;
 }
 
 const canAddPath = typeof Path2D !== 'undefined' && typeof (Path2D.prototype).addPath === 'function';
@@ -185,6 +200,45 @@ export function paintStrokes(
   return paintStrokeList(ctx, page.strokes, cache, opts, skip);
 }
 
+// Chromium may defer many fills on the main canvas and block presentation of live ink.
+// Rasterize just the opening ink in strips of at most one megapixel on that engine.
+function paintOpeningStrips(
+  ctx: CanvasRenderingContext2D, page: Page, cache: GeometryCache,
+  clip: [number, number, number, number], previewScale: number, skip?: ReadonlySet<string>,
+): void {
+  const m = ctx.getTransform();
+  const left = Math.max(0, Math.floor(m.e));
+  const right = Math.min(ctx.canvas.width, Math.ceil(page.width * m.a + m.e));
+  const top = Math.max(0, Math.floor(m.f));
+  const bottom = Math.min(ctx.canvas.height, Math.ceil(page.height * m.d + m.f));
+  const width = right - left;
+  if (width <= 0 || bottom <= top) return;
+  const tile = ctx.canvas.ownerDocument.createElement('canvas');
+  tile.width = width;
+  tile.height = Math.min(bottom - top, Math.max(1, Math.floor(1_000_000 / width)));
+  const ink = tile.getContext('2d', { willReadFrequently: true });
+  if (ink) {
+    const paths = new Map<StrokeGeometry, Path2D>();
+    ctx.save();
+    try {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      for (let y = top; y < bottom; y += tile.height) {
+        ink.setTransform(1, 0, 0, 1, 0, 0);
+        ink.clearRect(0, 0, width, tile.height);
+        ink.setTransform(m.a, 0, 0, m.d, m.e - left, m.f - y);
+        paintStrokeList(ink, page.strokes, cache, { previewScale,
+          clip: [clip[0], (y - m.f - 1) / m.d, clip[2], (y + tile.height - m.f + 1) / m.d] }, skip, paths);
+        ctx.drawImage(tile, left, y);
+      }
+    } finally {
+      ctx.restore();
+      tile.width = tile.height = 0;
+    }
+    return;
+  }
+  paintStrokes(ctx, page, cache, { clip, previewScale }, skip);
+}
+
 /** paintStrokes for a list of strokes (z-order = list order). */
 export function paintStrokeList(
   ctx: CanvasRenderingContext2D,
@@ -192,8 +246,10 @@ export function paintStrokeList(
   cache: GeometryCache,
   opts: PaintOptions = {},
   skip?: ReadonlySet<string>,
+  paths?: Map<StrokeGeometry, Path2D>,
 ): number {
   const clip = opts.clip;
+  const scale = opts.previewScale ? 2 ** Math.ceil(Math.log2(opts.previewScale)) : 0;
   const visible = (g: StrokeGeometry) =>
     !clip || !(g.bbox[2] < clip[0] || g.bbox[0] > clip[2] || g.bbox[3] < clip[1] || g.bbox[1] > clip[3]);
   let painted = 0;
@@ -218,7 +274,7 @@ export function paintStrokeList(
       if (!visible(g)) continue;
       any = true;
       painted++;
-      if (canAddPath) merged.addPath(inkPath(s, g));
+      if (canAddPath) merged.addPath(screenInkPath(s, g, scale, paths));
       else if (s.dash) emitDashedGeometry(new CanvasPathSink(merged), g, s.dash, s.params.width);
       else emitGeometry(new CanvasPathSink(merged), g);
     }
@@ -238,7 +294,7 @@ export function paintStrokeList(
     painted++;
     ctx.globalAlpha = s.params.opacity;
     ctx.fillStyle = s.tool === 'pencil' ? pencilFill(ctx, s.color) : s.color;
-    ctx.fill(inkPath(s, g), 'nonzero');
+    ctx.fill(screenInkPath(s, g, scale, paths), 'nonzero');
   }
   ctx.globalAlpha = 1;
   return painted;
@@ -253,7 +309,11 @@ export function paintPageContent(
   skip?: ReadonlySet<string>,
 ): void {
   paintItemsBelow(ctx, page, skip);
-  paintStrokes(ctx, page, cache, opts, skip);
+  if (opts.previewScale && opts.clip && /Chrome\//.test(navigator.userAgent)) {
+    paintOpeningStrips(ctx, page, cache, opts.clip, opts.previewScale, skip);
+  } else {
+    paintStrokes(ctx, page, cache, opts, skip);
+  }
   paintItemsAbove(ctx, page, skip);
 }
 

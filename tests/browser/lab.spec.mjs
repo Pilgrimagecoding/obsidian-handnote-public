@@ -53,6 +53,67 @@ async function stroke(page, samples, { pointerType = 'pen', pageIndex = 0, point
   );
 }
 
+t('dense notebook opening keeps pen input responsive and cancels stale refinements', async ({ page, base, assert }) => {
+  await open(page, base, '?fresh&mode=pen');
+  await stroke(page, toSamples(YONG[1], { x0: 50, y0: 100, scale: 0.4 }));
+  const result = await page.evaluate(async () => {
+    const ed = window.__hn.editor;
+    const doc = ed.getDocument(), pg = doc.pages[0], template = pg.strokes[0];
+    const strokes = Array.from({ length: 600 }, (_, i) => {
+      const copy = { ...template, id: 'dense-' + i, color: i % 2 ? '#711122' : '#123456' };
+      const dx = (i % 24) * 18, dy = Math.floor(i / 24) * 12;
+      copy.samples = template.samples.map(s => ({ ...s, x: s.x + dx, y: s.y + dy }));
+      if (template.geom && i % 17) copy.geom = { xs: template.geom.xs.map(x => x + dx),
+        ys: template.geom.ys.map(y => y + dy), rs: template.geom.rs };
+      else delete copy.geom;
+      if (i % 11 === 0) { copy.tool = 'highlighter'; copy.params = { ...copy.params, opacity: 0.35 }; }
+      if (i % 13 === 0) copy.dash = 'dash';
+      return copy;
+    });
+    const dense = { ...doc, pages: [{ ...pg, strokes }] };
+    const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+    const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve));
+    const viewport = document.querySelector('.hn-viewport');
+    const ink = viewport.querySelector('.hn-active + .hn-active');
+    const live = ink.getContext('2d');
+    const fire = (type, x) => {
+      const p = ed.pageToClient(0, x, 150);
+      viewport.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 7, pointerType: 'pen',
+        isPrimary: true, clientX: p.x, clientY: p.y, pressure: 0.55,
+        button: type === 'pointermove' ? -1 : 0, buttons: type === 'pointerup' ? 0 : 1 }));
+    };
+    const band = ed.paintSceneBand.bind(ed);
+    let partial = 0, completed = false;
+    ed.paintSceneBand = (top, bottom, opening) => {
+      if (top || bottom !== ed.scene.height) {
+        partial++;
+        if (bottom === ed.scene.height) completed = true;
+      }
+      return band(top, bottom, opening);
+    };
+    ed.setDocument(dense);
+    ed.renderScene();
+    fire('pointerdown', 120);
+    const { data } = live.getImageData(0, 0, ink.width, ink.height);
+    const immediate = data.some((v, i) => i % 4 === 3 && v > 0);
+    for (let i = 0; i < 20; i++) { fire('pointermove', 121 + i); await wait(20); }
+    const paused = partial === 0;
+    fire('pointerup', 140);
+    const committed = dense.pages[0].strokes.length === 601;
+    for (let i = 0; i < 250 && !completed; i++) await wait(20);
+    ed.undo();
+    const undo = dense.pages[0].strokes.length === 600;
+    ed.redo();
+    const redo = dense.pages[0].strokes.length === 601;
+    ed.setDocument(dense); ed.renderScene();
+    ed.setDocument(doc); ed.renderScene();
+    const prior = partial;
+    await wait(500); await nextFrame();
+    return { immediate, paused, completed, committed, undo, redo, cancelled: partial === prior && ed.getDocument() === doc };
+  });
+  for (const [name, passed] of Object.entries(result)) assert(passed, name);
+});
+
 t('Notebook feedback: reopen at the saved offset and zoom', async ({ page, base, assert }) => {
   await open(page, base);
   const expected = await page.evaluate(() => {

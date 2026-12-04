@@ -155,6 +155,8 @@ interface ActiveStroke {
   created: number;
   drawnStable: number; // stable samples already painted
   predicted: InputSample[];
+  tailBounds?: [number, number, number, number]; // device pixels on the live tail canvas
+  lastPaint: number;
   drawShape: boolean;
   hold?: { x: number; y: number; deadline: number; armed: boolean; preview?: ShapeItem };
   dash: StrokeDash;
@@ -215,6 +217,8 @@ export class HandNoteEditor {
   private bounds = { minX: 0, maxX: 0, height: 0 };
   private cam: Camera = { x: 0, y: 0, zoom: 1 };
   private renderedCam: Camera = { x: 0, y: 0, zoom: 1 };
+  private firstNotebookPaint = true;
+  private refinementTimer = 0;
   private lastSceneRenderAt = 0;
   private lastCamChangeAt = 0;
   /** Offset of the canvases (CSS px) that puts their pixels on device pixels (see measureSnap). */
@@ -503,6 +507,7 @@ export class HandNoteEditor {
     this.objects.deselect();
     this.lasso.clear();
     this.doc = doc;
+    this.firstNotebookPaint = true;
     registerAssets(doc.assets);
     registerSources(doc.sources);
     if (opts.resetHistory !== false) this.history.clear();
@@ -926,6 +931,7 @@ export class HandNoteEditor {
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.cancelRefinement();
     this.closePopover();
     this.closeContextMenu();
     window.clearTimeout(this.pasteFallback);
@@ -1077,6 +1083,7 @@ export class HandNoteEditor {
   private onResize(): void {
     const r = this.viewport.getBoundingClientRect();
     if (r.width < 2 || r.height < 2) {
+      this.cancelRefinement();
       this.flushPosition();
       // Hidden (background tab, collapsed pane): release canvas memory. iPadOS limits the total
       // canvas memory of a web view, and Obsidian keeps background tabs alive.
@@ -1200,6 +1207,7 @@ export class HandNoteEditor {
   }
 
   private setCamera(c: Camera): void {
+    this.cancelRefinement();
     this.lastCamChangeAt = performance.now();
     const previous = this.cam;
     const prevZoom = previous.zoom;
@@ -1277,6 +1285,55 @@ export class HandNoteEditor {
   renderScene(): void {
     const t0 = performance.now();
     this.sceneDirty = false;
+    this.cancelRefinement();
+    const compact = this.paintSceneBand(0, this.scene.height, this.firstNotebookPaint);
+    this.firstNotebookPaint = false;
+    if (compact) this.refineAfterWriting();
+    this.renderedCam = { ...this.cam };
+    this.lastSceneRenderAt = performance.now();
+    this.scene.style.removeProperty('transform');
+    if (this.boardMode || this.backBtn) this.updateBackButton();
+    this.lastSceneRenderMs = performance.now() - t0;
+    this.perf.sceneRender.push(this.lastSceneRenderMs);
+  }
+
+  private cancelRefinement(): void {
+    window.clearTimeout(this.refinementTimer);
+    this.refinementTimer = 0;
+  }
+
+  /** Clip and repaint from the current document so edits made between bands are included. */
+  private refineAfterWriting(): void {
+    let y = 0;
+    let bandHeight = 96;
+    const step = () => {
+      if (this.destroyed || this.sceneDirty || !this.viewW) return;
+      if (document.visibilityState === 'hidden') return;
+      if (this.router.state !== 'Idle' || this.active || this.inertia || performance.now() - this.lastInkAt < 250) {
+        this.refinementTimer = window.setTimeout(step, 200);
+        return;
+      }
+      const start = performance.now();
+      const bottom = Math.min(y + bandHeight, this.scene.height);
+      const ctx = this.sceneCtx;
+      ctx.save();
+      try {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.beginPath();
+        ctx.rect(0, y, this.scene.width, bottom - y);
+        ctx.clip();
+        this.paintSceneBand(y, bottom, false);
+      } finally {
+        ctx.restore();
+      }
+      y = bottom;
+      bandHeight = Math.max(16, Math.min(192, Math.round(bandHeight * 8 / Math.max(1, performance.now() - start))));
+      this.refinementTimer = y < this.scene.height ? window.setTimeout(step, 16) : 0;
+    };
+    this.refinementTimer = window.setTimeout(step, 250);
+  }
+
+  private paintSceneBand(top: number, bottom: number, opening: boolean): boolean {
     const ctx = this.sceneCtx;
     const ov = this.overscan;
     const cam = this.cam;
@@ -1285,16 +1342,17 @@ export class HandNoteEditor {
     ctx.fillRect(0, 0, this.scene.width, this.scene.height);
     this.sceneCtxTransform(ctx, cam, ov);
     const vx0 = cam.x - ov / cam.zoom;
-    const vy0 = cam.y - ov / cam.zoom;
+    const vy0 = cam.y + ((top - 1) / this.dpr - ov + this.snapY) / cam.zoom;
     const vx1 = cam.x + (this.viewW + ov) / cam.zoom;
-    const vy1 = cam.y + (this.viewH + ov) / cam.zoom;
+    const vy1 = cam.y + ((bottom + 1) / this.dpr - ov + this.snapY) / cam.zoom;
     const shadow = cssVar(this.viewport, '--hn-page-shadow', 'rgba(0,0,0,0.12)');
     if (this.boardMode && this.rects[0]) {
       // whiteboard: texture over the whole view, frames in view, content — no page clip
       paintBoard(ctx, this.rects[0].page, this.cache, [vx0, vy0, vx1, vy1], this.dpr * cam.zoom, { shadow, texture: this.settings.paperTexture, skip: this.skipItems, skipFrames: this.skipFrames });
     }
+    let compact = false;
     for (const r of this.boardMode ? [] : this.rects) {
-      if (r.x > vx1 || r.x + r.w < vx0 || r.y > vy1 || r.y + r.h < vy0) continue;
+      if (r.x > vx1 || r.x + r.w < vx0 || r.y > vy1 || r.y + r.h + 2 / cam.zoom < vy0) continue;
       ctx.save();
       ctx.translate(r.x, r.y);
       ctx.fillStyle = shadow;
@@ -1303,15 +1361,12 @@ export class HandNoteEditor {
       ctx.beginPath();
       ctx.rect(0, 0, r.w, r.h);
       ctx.clip();
-      paintPageContent(ctx, r.page, this.cache, { clip: [vx0 - r.x, vy0 - r.y, vx1 - r.x, vy1 - r.y] }, this.skipItems);
+      const preview = opening && r.page.strokes.length >= 512;
+      compact ||= preview;
+      paintPageContent(ctx, r.page, this.cache, { clip: [vx0 - r.x, vy0 - r.y, vx1 - r.x, vy1 - r.y], previewScale: preview ? this.dpr * cam.zoom : undefined }, this.skipItems);
       ctx.restore();
     }
-    this.renderedCam = { ...cam };
-    this.lastSceneRenderAt = performance.now();
-    this.scene.style.removeProperty('transform');
-    if (this.boardMode || this.backBtn) this.updateBackButton();
-    this.lastSceneRenderMs = performance.now() - t0;
-    this.perf.sceneRender.push(this.lastSceneRenderMs);
+    return compact;
   }
 
   /** Paint one committed ink stroke onto the scene bitmap without a full re-render. */
@@ -1342,6 +1397,7 @@ export class HandNoteEditor {
     const a = this.active;
     if (!a) return;
     const t0 = performance.now();
+    a.lastPaint = t0;
     const hold = a.hold;
     if (hold?.preview) return;
     if (hold && t0 >= hold.deadline) {
@@ -1375,12 +1431,24 @@ export class HandNoteEditor {
     // 2) redraw the tail (from the last stable sample to the pen tip)
     const tctx = this.activeTailCtx;
     tctx.setTransform(1, 0, 0, 1, 0, 0);
-    tctx.clearRect(0, 0, this.activeTail.width, this.activeTail.height);
+    if (a.tailBounds) tctx.clearRect(...a.tailBounds);
+    a.tailBounds = undefined;
     const tl = a.builder.tail(this.settings.usePrediction ? a.predicted : undefined);
     if (tl.xs.length) {
       const xs = n ? [st.xs[n - 1], ...tl.xs] : tl.xs;
       const ys = n ? [st.ys[n - 1], ...tl.ys] : tl.ys;
       const rs = n ? [st.rs[n - 1], ...tl.rs] : tl.rs;
+      let left = Infinity;
+      let right = -Infinity;
+      let top = Infinity;
+      let bottom = -Infinity;
+      for (let i = 0; i < xs.length; i++) {
+        left = Math.min(left, xs[i] - rs[i]);
+        right = Math.max(right, xs[i] + rs[i]);
+        top = Math.min(top, ys[i] - rs[i]);
+        bottom = Math.max(bottom, ys[i] + rs[i]);
+      }
+      a.tailBounds = this.tailPixels(a.page, left, top, right, bottom);
       this.activeTransform(tctx, a.page);
       tctx.fillStyle = this.inkFill(tctx, a);
       tctx.beginPath();
@@ -1388,13 +1456,24 @@ export class HandNoteEditor {
       tctx.fill('nonzero');
     } else if (n === 0 && a.builder.rawCount > 0) {
       const s = a.builder.rawSamples[0];
+      const radius = a.builder.params.width / 2;
+      a.tailBounds = this.tailPixels(a.page, s.x - radius, s.y - radius, s.x + radius, s.y + radius);
       this.activeTransform(tctx, a.page);
       tctx.fillStyle = this.inkFill(tctx, a);
       tctx.beginPath();
-      tctx.arc(s.x, s.y, a.builder.params.width / 2, 0, Math.PI * 2);
+      tctx.arc(s.x, s.y, radius, 0, Math.PI * 2);
       tctx.fill();
     }
     this.perf.render.push(performance.now() - t0);
+  }
+
+  private tailPixels(r: PageRect, x0: number, y0: number, x1: number, y1: number): [number, number, number, number] {
+    const k = this.dpr * this.cam.zoom;
+    const dx = k * (r.x - this.cam.x) - this.dpr * this.snapX;
+    const dy = k * (r.y - this.cam.y) - this.dpr * this.snapY;
+    const x = Math.floor(dx + k * x0) - 2;
+    const y = Math.floor(dy + k * y0) - 2;
+    return [x, y, Math.ceil(dx + k * x1) + 2 - x, Math.ceil(dy + k * y1) + 2 - y];
   }
 
   /** Dashed / dotted strokes: the pattern depends on the whole length, so redraw it each frame. */
@@ -1559,6 +1638,10 @@ export class HandNoteEditor {
     on(window, 'blur', () => this.setSpace(false));
     on(document, 'visibilitychange' as keyof HTMLElementEventMap, () => {
       if (document.visibilityState === 'hidden') this.commitPending();
+      else if (this.refinementTimer) {
+        this.cancelRefinement();
+        this.refineAfterWriting();
+      }
     });
     on(window, 'orientationchange' as keyof HTMLElementEventMap, () => this.commitPending());
   }
@@ -2096,6 +2179,7 @@ export class HandNoteEditor {
       t0: e.timeStamp,
       created: Date.now(),
       drawnStable: 0,
+      lastPaint: -Infinity,
       predicted: [],
       drawShape: this.settings.drawShape && tool !== 'highlighter',
       dash: this.settings.penDash[tool] ?? 'solid',
@@ -2110,6 +2194,7 @@ export class HandNoteEditor {
     this.perf.strokeStart();
     this.diagnostics.strokeBegin(e.pointerType, e.timeStamp, e.pressure);
     this.addSample(e);
+    if (e.pointerType === 'pen') this.renderActive();
     this.frameLoop = true;
     this.schedule();
   }
@@ -2184,6 +2269,7 @@ export class HandNoteEditor {
     // Predicted points only extend the live preview; they are replaced on every real event and
     // never reach the stored stroke.
     a.predicted = this.settings.usePrediction && typeof e.getPredictedEvents === 'function' ? this.limitPrediction(e.getPredictedEvents().map((pe) => this.toSample(pe, a)), a) : [];
+    if (e.pointerType === 'pen' && performance.now() - a.lastPaint > 20) this.renderActive();
     this.perf.processing.push(performance.now() - t0);
     this.schedule();
   }
@@ -2349,7 +2435,9 @@ export class HandNoteEditor {
     const g = this.cache.get(stroke);
     const samples = stroke.samples;
     this.diagnostics.strokeEnd(a.t0 + (samples[samples.length - 1]?.t ?? 0), g.rs);
-    this.history.push(this.doc, { kind: 'add-strokes', pageId: a.page.page.id, strokes: [stroke] });
+    // A newly drawn stroke already has a fresh id. Replay still uses the idempotent add operation.
+    a.page.page.strokes.push(stroke);
+    this.history.record({ kind: 'add-strokes', pageId: a.page.page.id, strokes: [stroke] });
     const hasTextAbove = a.page.page.items.some((i) => i.type === 'text');
     if (stroke.tool === 'highlighter' || hasTextAbove) {
       // highlighters are composited under ink, text boxes above it: needs a full scene render

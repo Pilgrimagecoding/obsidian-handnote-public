@@ -44,6 +44,11 @@ function fixture() {
     getFiles: () => [...files.values()].filter(f => f instanceof TFile),
     on(name, fn) { events.set(name, [...(events.get(name) ?? []), fn]); return {}; },
     async create(path, data) { assert.ok(!files.has(path), `must not overwrite ${path}`); const f = new TFile(path); files.set(path, f); text.set(path, data); return f; },
+    async trash(file, system) {
+      assert.equal(system, false);
+      files.delete(file.path); text.delete(file.path);
+      for (const fn of events.get('delete') ?? []) fn(file);
+    },
     async createFolder(path) { assert.ok(!files.has(path)); const f = new TFolder(path); files.set(path, f); return f; },
     async process(file, fn) { text.set(file.path, fn(text.get(file.path))); },
     async rename(file, to) {
@@ -130,4 +135,33 @@ test('simultaneous annotation opens are serialized into one writer',async()=>{
   const a=Object.assign(new MarkdownView(),{file,getMode:()=> 'source'}),b=Object.assign(new MarkdownView(),{file,getMode:()=> 'source'});
   const ea={},eb={};f.manager.editorViewOf=v=>v===a?ea:eb;
   await Promise.all([f.manager.toggle(a),f.manager.toggle(b)]);assert.equal(f.manager.layers.size,2);assert.equal(f.manager.layers.get(ea).ro,false);assert.equal(f.manager.layers.get(eb).ro,true);await f.manager.close(eb);await f.manager.close(ea);
+});
+
+test('deleting Markdown trashes only its own modern and legacy annotations', async () => {
+  for (const [modern, legacy] of [[true, true], [false, true], [true, false]]) {
+    const f = fixture(), md = await f.vault.create('a.md', '# a');
+    await f.vault.create('a.md.handnote', modern ? ink('a.md') : serializeDocument(createDocument()));
+    await f.vault.create('HandNote annotations/a.handnote', ink(legacy ? 'a.md' : 'other.md'));
+    await f.vault.trash(md, false);
+    await f.manager.renameQueue;
+    assert.equal(f.files.has('a.md.handnote'), !modern);
+    assert.equal(f.files.has('HandNote annotations/a.handnote'), !legacy);
+  }
+});
+
+test('delete waits for a closing tab to save its final annotation', async () => {
+  const f = fixture(), md = await f.vault.create('a.md', '# a');
+  const store = f.store(md.path);
+  await store.load(); store.markDirty();
+  let finish;
+  const gate = new Promise(resolve => { finish = resolve; });
+  const view = {};
+  f.manager.layers.set(view, { file: md, close: async () => { await gate; await store.dispose(); } });
+  const closing = f.manager.close(view);
+  await f.vault.trash(md, false);
+  await Promise.resolve();
+  finish();
+  await closing;
+  await f.manager.renameQueue;
+  assert.ok(!f.files.has('a.md.handnote'));
 });
