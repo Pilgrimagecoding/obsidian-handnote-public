@@ -93,6 +93,7 @@ export interface EditorHost {
   savePosition?(position: ReadingPosition): void;
   /** Obsidian Platform.isMobileApp (input-mode Auto detection). */
   isMobileApp?: boolean;
+  useOpeningStrips?: boolean;
   /** Show a short message (Obsidian Notice); the editor falls back to its own toast. */
   notify?(msg: string): void;
   /** Called after every document change (stroke added/erased, page added...). */
@@ -1363,7 +1364,7 @@ export class HandNoteEditor {
       ctx.clip();
       const preview = opening && r.page.strokes.length >= 512;
       compact ||= preview;
-      paintPageContent(ctx, r.page, this.cache, { clip: [vx0 - r.x, vy0 - r.y, vx1 - r.x, vy1 - r.y], previewScale: preview ? this.dpr * cam.zoom : undefined }, this.skipItems);
+      paintPageContent(ctx, r.page, this.cache, { clip: [vx0 - r.x, vy0 - r.y, vx1 - r.x, vy1 - r.y], useOpeningStrips: this.host.useOpeningStrips, previewScale: preview ? this.dpr * cam.zoom : undefined }, this.skipItems);
       ctx.restore();
     }
     return compact;

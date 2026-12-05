@@ -27,7 +27,7 @@ jobs:
       - name: Check source and standalone harnesses
         run: npx eslint . -f json -o eslint.json || true
       # Report every finding; enforce the directory's blocking static-style rule and parse errors.
-      - run: node scripts/eslint-summary.mjs eslint.json --blocking-rule=obsidianmd/no-static-styles-assignment
+      - run: node scripts/eslint-summary.mjs eslint.json --blocking-rule=obsidianmd/no-static-styles-assignment --blocking-rule=obsidianmd/platform
   platform-compatibility:
     strategy:
       fail-fast: false

@@ -3,7 +3,7 @@
 import { readFileSync, appendFileSync } from 'node:fs';
 
 const file = process.argv[2] ?? 'eslint.json';
-const blockingRule = process.argv.find(a => a.startsWith('--blocking-rule='))?.split('=')[1];
+const blockingRules = process.argv.filter(a => a.startsWith('--blocking-rule=')).map(a => a.split('=')[1]);
 let results;
 try {
   results = JSON.parse(readFileSync(file, 'utf8'));
@@ -52,5 +52,5 @@ if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMM
 console.log(md);
 // The directory reports many recommended type/style rules as warnings. Keep the full audit
 // visible, while enforcing the exact blocking rule and parser failures from its review.
-if (blockingRule && results.some(r => r.messages.some(m => m.fatal ||
-  (m.severity === 2 && m.ruleId === blockingRule)))) process.exitCode = 1;
+if (blockingRules.length && results.some(r => r.messages.some(m => m.fatal ||
+  (m.severity === 2 && blockingRules.includes(m.ruleId))))) process.exitCode = 1;

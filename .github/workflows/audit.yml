@@ -25,7 +25,7 @@ jobs:
       - name: ESLint (eslint-plugin-obsidianmd, recommended)
         run: npx eslint . -f json -o eslint.json || true
       - name: ESLint summary
-        run: node scripts/eslint-summary.mjs eslint.json --blocking-rule=obsidianmd/no-static-styles-assignment
+        run: node scripts/eslint-summary.mjs eslint.json --blocking-rule=obsidianmd/no-static-styles-assignment --blocking-rule=obsidianmd/platform
       - name: npm audit
         run: |
           npm audit --json > audit.json || true

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.12.9
+
+Use the Obsidian Platform API to select the dense-page renderer on desktop, Android and iOS.
+
+使用 Obsidian 官方平台接口选择密集页绘制方式，保留 iPad 首笔优先绘制。
+
 ## 0.12.8 — 2026-12-04
 
 - Dense handwritten pages show existing ink sooner. You can start writing as soon as the page appears. HandNote prioritizes the first stroke, refines older strokes while the pen is idle, and reuses saved stroke data during autosave.

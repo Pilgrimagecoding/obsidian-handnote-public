@@ -165,6 +165,7 @@ export class HandNoteView extends FileView {
     this.plugin.handFont?.attach(this.contentEl.ownerDocument);
     this.editor = new HandNoteEditor(this.contentEl, doc, this.plugin.settings.editor, {
       isMobileApp: Platform.isMobileApp,
+      useOpeningStrips: Platform.isDesktopApp || Platform.isAndroidApp,
       loadPosition: () => this.app.loadLocalStorage('handnote:position:' + file.path),
       savePosition: position => this.app.saveLocalStorage('handnote:position:' + file.path, position),
       notify: (msg) => new Notice(msg, 4000),

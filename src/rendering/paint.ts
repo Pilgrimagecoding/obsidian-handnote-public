@@ -181,6 +181,7 @@ export interface PaintOptions {
   clip?: [number, number, number, number];
   /** Device pixels per page unit, only for the initial approximation of a dense page. */
   previewScale?: number;
+  useOpeningStrips?: boolean;
 }
 
 const canAddPath = typeof Path2D !== 'undefined' && typeof (Path2D.prototype).addPath === 'function';
@@ -309,7 +310,7 @@ export function paintPageContent(
   skip?: ReadonlySet<string>,
 ): void {
   paintItemsBelow(ctx, page, skip);
-  if (opts.previewScale && opts.clip && /Chrome\//.test(navigator.userAgent)) {
+  if (opts.previewScale && opts.clip && opts.useOpeningStrips) {
     paintOpeningStrips(ctx, page, cache, opts.clip, opts.previewScale, skip);
   } else {
     paintStrokes(ctx, page, cache, opts, skip);

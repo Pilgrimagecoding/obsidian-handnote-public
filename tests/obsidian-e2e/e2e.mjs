@@ -114,7 +114,7 @@ async function readStrokes(path) {
 
 // ------------------------------------------------------------------------------------------------
 await step('Obsidian is running the test vault', async () => {
-  const info = await page.evaluate(() => ({ vault: app.vault.getName(), version: navigator.userAgent.match(/obsidian\/([\d.]+)/i)?.[1] }));
+  const info = await page.evaluate(() => ({ vault: app.vault.getName(), version: require('obsidian').apiVersion }));
   assert(info.vault === 'test-vault', `vault is ${info.vault}`);
   return `Obsidian ${info.version}, vault "${info.vault}"`;
 });
