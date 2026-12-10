@@ -1,6 +1,15 @@
 /** Language preference, document exports and maintenance actions. */
 export const ZH13: Record<string, string> = {
-  "exportScopeDesc": "选择当前页或整本。整本 PNG / SVG 按页打包为 ZIP；PDF 为多页文件。",
+  "exportScopeDesc": "选择当前页、整本笔记或自定义页面。多页 PNG / SVG 按页打包为 ZIP；PDF 为多页文件。",
+  exportPersonalize: '自定义…',
+  exportRange: '页面范围',
+  exportRangeHint: '共 {total} 页。示例：1-4、1-2,5-6、-5（从开头到第 5 页）、5-（从第 5 页到末尾）、8（单页）。页面按笔记顺序导出，重复页面只导出一次。',
+  exportRangeInvalid: '请输入 1 到 {total} 之间的页码或升序范围，用逗号分隔。',
+  exportRangeCount: '已选择 {n} 页。',
+  exportClipboard: '复制到剪贴板',
+  exportClipboardHint: '剪贴板使用 PNG 图片；多页将纵向拼接为一张图片，较大的内容会缩小。不保存任何文件。',
+  exportClipboardDone: '图片已复制到剪贴板。',
+  exportClipboardFailed: '无法复制图片',
   "exportReady": "已生成 {name}。点击“保存到本机”选择保存位置；iPad 分享菜单中请选择“存储到文件”。",
   "exportLocal": "保存到本机…",
   "exportVault": "保存到仓库…",
@@ -84,7 +93,16 @@ export const ZH13: Record<string, string> = {
 };
 
 export const EN13: Record<string, string> = {
-  "exportScopeDesc": "Choose the current page or entire notebook. Whole-notebook PNG / SVG exports are ZIP files with one image per page; PDF is a multipage file.",
+  "exportScopeDesc": "Choose the current page, entire notebook or custom pages. Multipage PNG / SVG exports are ZIP files with one image per page; PDF is a multipage file.",
+  exportPersonalize: 'Personalize…',
+  exportRange: 'Page range',
+  exportRangeHint: 'There are {total} pages. Examples: 1-4; 1-2,5-6; -5 (start through page 5); 5- (page 5 through end); 8 (one page). Pages are exported in notebook order, with duplicates removed.',
+  exportRangeInvalid: 'Enter page numbers or ascending ranges between 1 and {total}, separated by commas.',
+  exportRangeCount: '{n} pages selected.',
+  exportClipboard: 'Copy to clipboard',
+  exportClipboardHint: 'Copies a PNG image; multiple pages are stacked vertically into one image, scaled down for large selections. No file is saved.',
+  exportClipboardDone: 'Image copied to clipboard.',
+  exportClipboardFailed: 'Could not copy image',
   "exportReady": "{name} is ready. Choose Save to device to select a destination. On iPad, choose Save to Files in the share sheet.",
   "exportLocal": "Save to device…",
   "exportVault": "Save to vault…",

@@ -110,6 +110,20 @@ box or insert an image right there.
 
 ![The page sidebar with three page thumbnails — ruled, grid and dotted paper — next to the open lecture page](assets/screenshots/desktop/04-pages.png)
 
+### Export selected pages or copy an image
+
+In **More → Export as PNG / SVG / PDF → Personalize…**, enter one-based page numbers or
+inclusive ranges: `1-4`, `1-2,5-6`, `-5` (first page through page 5), `5-` (page 5 through the
+last page), or `8`. You can combine ranges with commas. Duplicates are removed and pages stay
+in notebook order. Invalid or out-of-bounds ranges must be corrected before exporting.
+
+Multiple PNG / SVG pages are saved as a ZIP with their original page numbers; PDF remains a
+multipage document. In the ready dialog, **Copy to clipboard** copies a PNG image without
+saving anything to the vault or device. Multiple selected pages become one vertical image,
+scaled down when necessary to stay within the canvas memory limit. Clipboard access requires
+support and permission from Obsidian's browser engine; if it fails, the export stays ready to retry
+or save normally. PDF / SVG clipboard copies are PNG previews, not PDF / SVG files.
+
 ## Infinite whiteboard
 
 Next to notes with pages, HandNote makes **infinite whiteboards** (ribbon icon → *Infinite

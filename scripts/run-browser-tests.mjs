@@ -67,7 +67,8 @@ try {
     process.exit(2);
   }
 }
-const context = await browser.newContext({ viewport: { width: 1180, height: 820 }, deviceScaleFactor: 2, hasTouch: true });
+const contextOptions = { viewport: { width: 1180, height: 820 }, deviceScaleFactor: 2, hasTouch: true };
+const context = await browser.newContext(contextOptions);
 const { tests: allTests } = await import('../tests/browser/lab.spec.mjs');
 // HN_ONLY=<substring> runs a subset
 const tests = process.env.HN_ONLY ? allTests.filter((x) => x.name.includes(process.env.HN_ONLY)) : allTests;
@@ -75,7 +76,9 @@ await mkdir('test-output', { recursive: true });
 const report = [];
 let failed = 0;
 for (const tc of tests) {
-  const page = await context.newPage();
+  // Clipboard permission overrides must not alter later tests in the shared lab context.
+  const testContext = tc.isolatedContext ? await browser.newContext(contextOptions) : context;
+  const page = await testContext.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e)));
   page.on('console', (m) => {
@@ -109,6 +112,7 @@ for (const tc of tests) {
   }
   for (const l of logs) console.log('    ' + l);
   await page.close();
+  if (tc.isolatedContext) await testContext.close();
 }
 await writeFile('test-output/browser-report.json', JSON.stringify({ browser: browser.version(), date: new Date().toISOString(), report }, null, 2));
 await browser.close();
