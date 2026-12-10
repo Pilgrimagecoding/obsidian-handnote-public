@@ -1,11 +1,22 @@
 // [[links]] in text boxes: parsing, matching a renamed file, rewriting.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { documentLinks, findLinks, linkNames, retargetDocument, retargetLinks } from '../../src/document/links';
+import { documentLinks, findLinks, linkNames, retargetDocument, retargetLinks, storedLinkTargets } from '../../src/document/links';
+import { serializeDocument } from '../../src/document/codec';
 import { createDocument, defaultBackground } from '../../src/document/model';
 import type { TextItem } from '../../src/document/items';
 
 const box = (text: string, id = 't1'): TextItem => ({ id, type: 'text', x: 0, y: 0, w: 40, h: 20, created: 0, text, size: 16, color: '#000', font: 'sans', bold: false, italic: false, align: 'left', autoWidth: true });
+
+test('stored link index reads text boxes across canonical and compact notes', () => {
+  const doc = createDocument({ pages: 2 });
+  doc.device = '[[not a text box]]';
+  doc.pages[1].items = [box('[[target#heading|Label]] and [[target]]')];
+  const text = serializeDocument(doc);
+  for (const input of [text, text.replace(/\n/g, '\r\n'), JSON.stringify(JSON.parse(text))]) {
+    assert.deepEqual(storedLinkTargets(input), ['target', 'target']);
+  }
+});
 
 test('links: wikilinks with heading, block and alias', () => {
   const s = 'see [[Note]] and [[Folder/Other#Part 2|that part]], [[x#^b1]], [[ ]] [[bad';

@@ -1,5 +1,7 @@
 import type { HandNoteDocument } from './model';
 import type { TextItem } from './items';
+import { ITEM_LIMITS, parseDocument } from './codec';
+import { readNotebookRecords } from './notebook-records';
 
 /**
  * Obsidian wikilinks in text boxes: `[[note]]`, `[[note#heading]]`, `[[note|shown text]]`. The
@@ -37,6 +39,28 @@ export function documentLinks(doc: Pick<HandNoteDocument, 'pages'>): TextLink[] 
   const out: TextLink[] = [];
   for (const page of doc.pages) for (const it of page.items ?? []) if (it.type === 'text') out.push(...findLinks(it.text));
   return out;
+}
+
+/** Index only text boxes. Opening the vault or saving a stroke must not expand
+ * every pen sample and its geometry merely to find a wiki link. */
+export function storedLinkTargets(text: string): string[] {
+  if (!text.includes('[[') && !text.includes('\\u005')) return [];
+  try {
+    const raw = readNotebookRecords(text) ?? JSON.parse(text);
+    if (raw?.format !== 'obsidian-handnote' || !Array.isArray(raw.pages)) return [];
+    const links: string[] = [];
+    for (const page of raw.pages) {
+      if (!Array.isArray(page?.items)) continue;
+      for (const item of page.items) {
+        if (item?.type === 'text' && typeof item.text === 'string') {
+          for (const link of findLinks(item.text.slice(0, ITEM_LIMITS.text))) links.push(link.target);
+        }
+      }
+    }
+    return links;
+  } catch {
+    return documentLinks(parseDocument(text).doc).map((link) => link.target);
+  }
 }
 
 /**

@@ -146,3 +146,48 @@ test('a missing embedded original is not silently committed over a synchronized 
  await assert.rejects(f.store.write(f.file.path,serializeDocument(f.doc),f.text),/original is missing/);
  assert.equal(await new NotePackages(f.app).read(f.file.path),f.text);
 });
+
+test('opening plain ink via mobile fallback reads its bytes just once', async () => {
+  const f = await fixture(runtime(false).NotePackages);
+  let binary = 0;
+  const read = f.adapter.readBinary;
+  f.adapter.readBinary = (...args) => { binary++; return read(...args); };
+  f.adapter.read = () => { throw Error('redundant text read over mobile bridge'); };
+  assert.equal(await f.store.read(f.file.path), f.text);
+  assert.equal(binary, 1);
+});
+
+test('background indexing a large note with no range response consumes no response body or bridge copy', async () => {
+  const f = await fixture(runtime(false).NotePackages);
+  f.adapter.stat = async () => ({ type: 'file', size: 450e6, mtime: 123 });
+  f.adapter.getResourcePath = () => 'fixture://large-note';
+  f.adapter.readBinary = f.adapter.read = () => { throw Error('full read'); };
+  const original = globalThis.fetch;
+  let cancelled = 0;
+  globalThis.fetch = async () => ({ status: 200, ok: true, body: { cancel: async () => { cancelled++; } }, blob: () => { throw Error('full body'); } });
+  try {
+    assert.equal(await f.store.readForIndex(f.file.path), null);
+    assert.equal(cancelled, 1);
+  } finally { globalThis.fetch = original; }
+});
+
+test('acknowledged plain writes reuse text, same-size same-mtime external changes invalidate it', async () => {
+  const f = await fixture();
+  const next = f.text.replace('"revision":0', '"revision":1');
+  let stamp = 0;
+  f.app.vault.process = async (file, fn, { mtime }) => {
+    const content = fn(await readFile(f.full(file.path), 'utf8'));
+    await writeFile(f.full(file.path), content);
+    file.stat = { size: Buffer.byteLength(content), mtime }; stamp = mtime;
+    f.store.invalidate(file.path);
+  };
+  await f.store.writePlain(f.file, next, disk => assert.equal(disk, f.text));
+  const stat = f.adapter.stat, read = f.adapter.read;
+  f.adapter.stat = async path => ({ ...await stat(path), mtime: stamp });
+  f.adapter.read = () => { throw Error('redundant text read after own write'); };
+  assert.equal(await f.store.read(f.file.path), next);
+  const other = next.replace('"revision":1', '"revision":2');
+  await writeFile(f.full(f.file.path), other); f.store.invalidate(f.file.path);
+  f.adapter.read = read;
+  assert.equal(await f.store.read(f.file.path), other);
+});

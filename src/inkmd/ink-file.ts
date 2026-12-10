@@ -1,19 +1,19 @@
 import { Notice, TFile, type App } from 'obsidian';
-import { parseDocument, serializeDocument } from '../document/codec';
+import { NotebookStrokeCache, parseDocument, serializeDocument } from '../document/codec';
 import { createDocument, defaultBackground, type HandNoteDocument } from '../document/model';
 import { annotationPath, legacyAnnotationPath, parentFolder } from '../document/annotation-path';
-import { conflictCopyPath, decideExternalChange, decideSave } from '../storage/sync-guard';
-import type { RecoveryStore } from '../storage/recovery';
+import { conflictCopyPath, decideExternalChange, decideSave, SaveRace } from '../storage/sync-guard';
+import { journalStrokeCount, restoreJournal, sameRecoveryContent, type RecoveryStore } from '../storage/recovery';
+import { InkSaveTimers } from '../storage/ink-save-timers';
 import { RecoveryModal, countStrokes, peekRevision } from '../plugin/view';
 import { t } from '../ui/i18n';
-
-const SAVE_DELAY_MS = 1200;
-const JOURNAL_DELAY_MS = 400;
+import { ownsAnnotation, annotationHasInk } from './auto-open';
 
 export type InkStatus = 'saved' | 'dirty' | 'saving' | 'error' | 'readonly';
 
 export interface InkFileHooks {
   status(s: InkStatus): void;
+  isWriting?(): boolean;
   /** Called right before the document is serialized (refresh anchors). */
   beforeSave(doc: HandNoteDocument): void;
   /** A newer version arrived (sync) and replaced the open one. */
@@ -36,10 +36,15 @@ export class InkFileStore {
   private lastWrittenRevision = -1;
   private dirty = false;
   private changeSeq = 0;
-  private saveTimer: number | null = null;
-  private journalTimer: number | null = null;
+  private readonly strokeCache = new NotebookStrokeCache();
+  private readonly timers = new InkSaveTimers(
+    () => this.hooks.isWriting?.() ?? false,
+    idle => this.writeJournal(idle),
+    idle => this.queueSave(idle),
+  );
   private saving: Promise<void> = Promise.resolve();
   private backedUp = false;
+  private observedRace = false;
   private disposed = false;
 
   constructor(
@@ -53,23 +58,32 @@ export class InkFileStore {
   }
 
   /** Read the annotation file (or start an empty one; nothing is written before the first stroke). */
-  async load(): Promise<HandNoteDocument | null> {
+  async load(onlyWithInk = false): Promise<HandNoteDocument | null> {
     this.readOnly = false;
     this.dirty = false;
     await this.migrateLegacy();
-    const disk = await this.readDisk();
+    let disk: string | null;
+    try { disk = await this.readDisk(); }
+    catch (e) {
+      this.readOnly = true;
+      if (!onlyWithInk) new Notice(`${t('mdInkUnreadable')} (${(e as Error).message})`, 10000);
+      return null;
+    }
     this.existed = disk !== null;
     let doc: HandNoteDocument;
     if (disk === null || disk.trim() === '') {
+      if (onlyWithInk) return null;
       doc = createDocument({ width: 700, height: 1000, background: defaultBackground('blank'), device: this.deviceId() });
     } else {
       try {
         const res = parseDocument(disk);
         doc = res.doc;
         // A coincidentally named ordinary note is never taken over as an annotation file.
-        if (!doc.annotates || (doc.annotates !== this.mdPath && this.app.vault.getAbstractFileByPath(doc.annotates) instanceof TFile)) {
-          new Notice(t('mdAnnotationCollision'), 10000); return null;
+        if (!ownsAnnotation(doc, this.mdPath, p => this.app.vault.getAbstractFileByPath(p) instanceof TFile)) {
+          if (!onlyWithInk) new Notice(t('mdAnnotationCollision'), 10000);
+          return null;
         }
+        if (onlyWithInk && !annotationHasInk(doc)) return null;
         this.readOnly = res.readOnly;
         if (res.recovered) {
           this.readOnly = true;
@@ -77,7 +91,7 @@ export class InkFileStore {
           await this.recovery.backup(res.doc.id + '-damaged', disk).catch(() => undefined);
         } else if (res.readOnly) new Notice(res.warnings.join('\n'), 8000);
       } catch (e) {
-        new Notice(`${t('mdInkUnreadable')} (${(e as Error).message})`, 10000);
+        if (!onlyWithInk) new Notice(`${t('mdInkUnreadable')} (${(e as Error).message})`, 10000);
         return null;
       }
       if (doc.pages.length !== 1 || doc.pages[0].board) {
@@ -90,7 +104,7 @@ export class InkFileStore {
     this.baseRevision = doc.revision;
     this.lastWrittenRevision = doc.revision;
     this.hooks.status(this.readOnly ? 'readonly' : 'saved');
-    if (!this.readOnly) void this.checkJournal(doc);
+    if (!this.readOnly) void this.checkJournal(doc, disk ?? '');
     return doc;
   }
 
@@ -122,33 +136,25 @@ export class InkFileStore {
     this.dirty = true;
     this.changeSeq++;
     this.hooks.status('dirty');
-    if (this.saveTimer !== null) window.clearTimeout(this.saveTimer);
-    this.saveTimer = window.setTimeout(() => {
-      this.saveTimer = null;
-      void this.queueSave();
-    }, SAVE_DELAY_MS);
-    if (this.journalTimer !== null) window.clearTimeout(this.journalTimer);
-    this.journalTimer = window.setTimeout(() => {
-      this.journalTimer = null;
-      void this.writeJournal();
-    }, JOURNAL_DELAY_MS);
+    this.timers.schedule();
   }
 
   get hasUnsavedChanges(): boolean { return this.dirty; }
 
   async flush(): Promise<void> {
-    if (this.saveTimer !== null) {
-      window.clearTimeout(this.saveTimer);
-      this.saveTimer = null;
-    }
-    if (this.dirty) await this.queueSave();
-    else await this.saving;
+    let seq: number;
+    do {
+      this.timers.cancel();
+      seq = this.changeSeq;
+      if (this.dirty) await this.queueSave();
+      else await this.saving;
+    } while (this.dirty && seq !== this.changeSeq);
   }
 
   async dispose(): Promise<void> {
     await this.flush();
     this.disposed = true;
-    if (this.journalTimer !== null) window.clearTimeout(this.journalTimer);
+    this.timers.cancel();
   }
 
   /** The note was renamed / moved and the annotation file with it (by the plugin). */
@@ -158,26 +164,27 @@ export class InkFileStore {
     if (this.doc) this.doc.annotates = mdPath;
   }
 
-  private queueSave(): Promise<void> {
-    this.saving = this.saving.then(() => this.saveNow()).catch((e) => {
+  private queueSave(idle: () => boolean = () => true): Promise<void> {
+    this.saving = this.saving.then(() => this.saveNow(idle)).catch(async (e) => {
       console.error('HandNote: saving annotations failed', e);
       this.hooks.status('error');
       new Notice(`${t('mdSaveFailed')} (${(e as Error).message})`, 10000);
+      await this.writeJournal(idle);
     });
     return this.saving;
   }
 
-  private async saveNow(): Promise<void> {
+  private async saveNow(idle: () => boolean, retry = false): Promise<void> {
     const doc = this.doc;
-    if (!doc || this.readOnly || !this.dirty) return;
+    if (!doc || this.readOnly || !this.dirty || !idle()) return;
     const path = this.path;
-    this.hooks.status('saving');
     const seqAtStart = this.changeSeq;
     const disk = await this.readDisk();
-    if (path !== this.path) return this.saveNow();
+    if (!idle()) return;
+    if (path !== this.path) return this.saveNow(idle);
     if (disk !== null && disk.trim() !== '') {
       const decision = decideSave(disk, { docId: doc.id, revision: this.baseRevision });
-      if (decision.action === 'conflict') await this.preserveConflict(disk, decision.reason);
+      if (decision.action === 'conflict' || this.observedRace) await this.preserveConflict(disk, decision.action === 'conflict' ? decision.reason : 'file changed while saving');
       if (!this.backedUp && decision.action === 'write') {
         await this.recovery.backup(doc.id, disk).catch(() => undefined);
         this.backedUp = true;
@@ -186,27 +193,35 @@ export class InkFileStore {
       // removed elsewhere (sync, file explorer): written again rather than losing the open ink
       new Notice(t('mdInkRecreated'), 8000);
     }
+    if (!idle()) return;
     this.hooks.beforeSave(doc);
-    if (path !== this.path) return this.saveNow();
+    if (!await this.strokeCache.prepare(doc, idle) || !idle()) return;
+    if (path !== this.path) return this.saveNow(idle);
+    this.hooks.status('saving');
     const newRev = Math.max(this.baseRevision, peekRevision(disk)) + 1;
-    doc.revision = newRev;
-    doc.modified = Date.now();
-    doc.device = this.deviceId();
-    doc.annotates = this.mdPath;
-    const text = serializeDocument(doc);
+    const metadata = { revision: newRev, modified: Date.now(), device: this.deviceId(), annotates: this.mdPath };
+    const text = serializeDocument({ ...doc, ...metadata }, this.strokeCache);
     const f = this.app.vault.getAbstractFileByPath(path);
     if (f instanceof TFile) {
-      let raced: string | null = null;
-      await this.app.vault.process(f, (current) => {
-        if (disk !== null && current !== disk) raced = current;
-        return text;
-      });
-      if (raced !== null) await this.preserveConflict(raced, 'file changed while saving');
+      try {
+        await this.app.vault.process(f, current => {
+          if (current !== disk) throw new SaveRace();
+          return text;
+        });
+      } catch (e) {
+        if (e instanceof SaveRace) {
+          this.observedRace = true;
+          if (!retry) return this.saveNow(idle, true);
+        }
+        throw e;
+      }
     } else {
       await this.ensureFolder(parentFolder(path));
-      if (path !== this.path) return this.saveNow();
+      if (path !== this.path) return this.saveNow(idle);
       await this.app.vault.create(path, text);
     }
+    Object.assign(doc, metadata);
+    this.observedRace = false;
     this.existed = true;
     this.baseRevision = newRev;
     this.lastWrittenRevision = newRev;
@@ -234,12 +249,8 @@ export class InkFileStore {
   }
 
   private async readDisk(): Promise<string | null> {
-    try {
-      if (!(await this.app.vault.adapter.exists(this.path))) return null;
-      return await this.app.vault.adapter.read(this.path);
-    } catch {
-      return null;
-    }
+    if (!(await this.app.vault.adapter.exists(this.path))) return null;
+    return this.app.vault.adapter.read(this.path);
   }
 
   private async preserveConflict(content: string, reason: string): Promise<void> {
@@ -248,34 +259,34 @@ export class InkFileStore {
     new Notice(`HandNote: ${t('mdInkConflict')} (${reason}) → "${copy.split('/').pop()}"`, 15000);
   }
 
-  private async writeJournal(): Promise<void> {
+  private async writeJournal(idle: () => boolean = () => true): Promise<void> {
     const doc = this.doc;
-    if (!doc || !this.dirty) return;
+    if (!doc || !this.dirty || !idle()) return;
     try {
       this.hooks.beforeSave(doc);
-      await this.recovery.writeJournal({ path: this.path, docId: doc.id, baseRevision: this.baseRevision, savedAt: Date.now(), content: serializeDocument(doc) });
+      if (!await this.strokeCache.prepare(doc, idle) || !idle() || !this.dirty || this.doc !== doc) return;
+      await this.recovery.writeJournal({ path: this.path, docId: doc.id, baseRevision: this.baseRevision, savedAt: Date.now(), content: serializeDocument(doc, this.strokeCache) }, idle);
     } catch (e) {
       console.warn('HandNote journal write failed', e);
     }
   }
 
-  private async checkJournal(doc: HandNoteDocument): Promise<void> {
+  private async checkJournal(doc: HandNoteDocument, disk: string): Promise<void> {
+    const seq = this.changeSeq;
     const j = await this.recovery.readJournal(doc.id);
-    if (!j) return;
-    let jdoc: HandNoteDocument;
-    try {
-      jdoc = parseDocument(j.content).doc;
-    } catch {
+    if (!j || this.disposed || this.doc !== doc || this.changeSeq !== seq) return;
+    if (sameRecoveryContent(disk, j.content)) {
       await this.recovery.clearJournal(doc.id);
       return;
     }
-    const same = serializeDocument({ ...jdoc, revision: doc.revision, modified: doc.modified, device: doc.device, annotates: doc.annotates }) === serializeDocument(doc);
-    if (same || jdoc.pages.length !== 1) {
-      await this.recovery.clearJournal(doc.id);
-      return;
-    }
-    new RecoveryModal(this.app, new Date(j.savedAt).toLocaleString(), countStrokes(jdoc), countStrokes(doc), (restore) => {
-      if (restore && !this.disposed) {
+    new RecoveryModal(this.app, new Date(j.savedAt).toLocaleString(), journalStrokeCount(j.content), countStrokes(doc), (restore) => {
+      if (this.disposed || this.doc !== doc || this.changeSeq !== seq) return;
+      if (restore) {
+        const jdoc = restoreJournal(j.content, doc);
+        if (!jdoc) {
+          new Notice(t('journalRestoreFailed'), 10000);
+          return;
+        }
         jdoc.revision = doc.revision;
         jdoc.annotates = doc.annotates;
         this.baseRevision = j.baseRevision;
@@ -293,8 +304,12 @@ export class InkFileStore {
     const doc = this.doc;
     if (!doc || this.disposed) return;
     await this.saving;
-    const disk = await this.readDisk();
-    if (disk === null || disk.trim() === '') return;
+    let disk: string | null;
+    try { disk = await this.readDisk(); } catch (e) {
+      console.warn('HandNote: annotation change could not be read', e);
+      return;
+    }
+    if (this.disposed || this.doc !== doc || disk === null || disk.trim() === '') return;
     if (!this.existed && doc.pages[0]?.strokes.length) return; // the next save keeps the arrived one as a copy
     const d = decideExternalChange(disk, { lastWrittenRevision: this.lastWrittenRevision, docId: doc.id, dirty: this.dirty });
     if (d === 'ignore-own-write') return;

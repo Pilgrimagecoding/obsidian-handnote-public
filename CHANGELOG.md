@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.12.10
+
+- Click Markdown text with a mouse or trackpad to type while handwritten annotations stay visible.
+- Reduce pen lag on densely written pages, including pages with text boxes or highlighter strokes. Autosave defers stroke encoding while the pen is down.
+- Reduce peak memory when opening dense notebooks, restoring tabs and checking for recoverable handwriting.
+
+单击 Markdown 正文即可在批注可见时打字。改善密集页慢写时的笔迹跟随，降低打开大笔记和恢复标签页时的内存峰值。
+
+[完整中英文更新说明](docs/release-notes/0.12.10.md)
+
 ## 0.12.9
 
 Use the Obsidian Platform API to select the dense-page renderer on desktop, Android and iOS.

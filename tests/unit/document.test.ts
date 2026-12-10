@@ -96,6 +96,20 @@ test('cached notebook saves match fresh serialization after edits, undo and relo
   assert.equal(serializeDocument(parseDocument(saved).doc), saved);
 });
 
+test('cached Markdown ink follows live anchor and highlight span edits', async () => {
+  const doc = sampleDoc(), cache = new NotebookStrokeCache();
+  const stroke = doc.pages[0].strokes[0];
+  const anchor = stroke.anchor = { line: 2, text: 'old', top: 14 };
+  const span = stroke.span = { s: 0, e: 3, t: 'old', oy: 1, h: 10 };
+  await cache.prepare(doc);
+  anchor.line = 7; anchor.text = 'after typing';
+  span.s = 6; span.e = 12; span.t = 'typing';
+  assert.equal(serializeDocument(doc, cache), serializeDocument(doc));
+  delete stroke.span;
+  assert.equal(serializeDocument(doc, cache), serializeDocument(doc));
+  assert.equal(await cache.prepare(doc, () => false), false);
+});
+
 test('damaged (truncated) file is recovered stroke by stroke', () => {
   const doc = sampleDoc();
   doc.pages[0].strokes.push(makeStroke(samplePath(line(0, 0, 50, 50), { durationMs: 100 })));
@@ -109,6 +123,23 @@ test('damaged (truncated) file is recovered stroke by stroke', () => {
   assert.equal(res.doc.id, doc.id);
   assert.equal(res.doc.pages[0].strokes.length, 2, 'two complete strokes recovered');
   assert.ok(res.warnings.length > 0);
+});
+
+test('dense canonical stroke rows preserve every page, accept CRLF and never hide a damaged separator', () => {
+  const doc = sampleDoc();
+  const a = doc.pages[0].strokes[0];
+  doc.pages[0].strokes = Array.from({ length: 1200 }, (_, i) => ({ ...a, id: 'row-' + i }));
+  doc.pages.unshift(createPage(600, 800, defaultBackground('blank')));
+  const text = serializeDocument(doc);
+  assert.ok(text.length >= 256 * 1024);
+  const parsed = parseDocument(text.replace(/\n/g, '\r\n'));
+  assert.equal(parsed.recovered, false);
+  assert.deepEqual(parsed.warnings, []);
+  assert.equal(serializeDocument(parsed.doc), text);
+  const broken = text.replace('},\n{"id":"row-1"', '}\n{"id":"row-1"');
+  assert.notEqual(broken, text);
+  assert.equal(parseDocument(broken).recovered, true);
+  assert.equal(serializeDocument(parseDocument(JSON.stringify(JSON.parse(text))).doc), text);
 });
 
 test('newer format version opens read-only; non-HandNote files are rejected', () => {

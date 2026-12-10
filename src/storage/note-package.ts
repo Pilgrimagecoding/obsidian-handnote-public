@@ -2,9 +2,16 @@ import { Platform, type App, type DataAdapter, type TFile } from 'obsidian';
 declare const require: (name: string) => any;
 import type { HandNoteDocument } from '../document/model';
 import { crc32, crcUpdate, descriptor, directory, localHeader, type StoredEntry } from './zip-store';
+import { SaveRace } from './sync-guard';
 
 const NOTE = 'handnote.json';
 const CHUNK = 4 * 1024 * 1024;
+const MAX_NOTE_BYTES = 128e6;
+const BACKGROUND_READ_LIMIT = 16 * 1024 * 1024;
+class BackgroundReadLimit extends Error {}
+class NoteSizeLimit extends Error {
+  constructor() { super('The handwriting record exceeds the 128 MB package limit.'); }
+}
 const decoder = new TextDecoder('utf-8', { fatal: true });
 interface Index { entries: StoredEntry[]; text: string; size: number; mtime: number; packed: boolean }
 const stores = new WeakMap<App, NotePackages>();
@@ -19,7 +26,10 @@ export function bindPackageSources(doc: HandNoteDocument, path: string): void {
  * The Blob is scoped to one read, never a retained base64 copy of a large PDF. */
 class Reader {
   private blob: Blob | null = null;
-  constructor(private adapter: DataAdapter, private path: string, readonly size: number) {}
+  constructor(private adapter: DataAdapter, private path: string, readonly size: number, private readonly rangeOnly = false) {}
+  plainText(): Promise<string> {
+    return this.blob ? this.blob.text() : this.adapter.read(this.path);
+  }
   async range(start: number, length: number): Promise<Uint8Array<ArrayBuffer>> {
     if (start < 0 || length < 0 || start + length > this.size) throw new Error('Invalid package byte range');
     const desktop = this.adapter as DataAdapter & { getFullPath?: (path: string) => string };
@@ -40,15 +50,23 @@ class Reader {
     try {
       const response = await fetch(this.adapter.getResourcePath(this.path), { headers: { Range: `bytes=${start}-${start + length - 1}` }, cache: 'no-store' });
       if (response.status === 206) {
-        const bytes = new Uint8Array(await response.arrayBuffer());
         const range = response.headers.get('content-range');
-        if (bytes.length === length && range?.startsWith(`bytes ${start}-`)) return bytes;
+        if (range?.startsWith(`bytes ${start}-${start + length - 1}/`)) {
+          const bytes = new Uint8Array(await response.arrayBuffer());
+          if (bytes.length === length) return bytes;
+        }
+        void response.body?.cancel().catch(() => undefined);
         throw new Error('Incorrect resource range');
+      }
+      if (this.rangeOnly) {
+        void response.body?.cancel().catch(() => undefined);
+        throw new BackgroundReadLimit();
       }
       if (!response.ok) throw new Error('Resource unavailable');
       this.blob = await response.blob();
       if (this.blob.size !== this.size) { this.blob = null; throw new Error('Resource changed'); }
     } catch {
+      if (this.rangeOnly) throw new BackgroundReadLimit();
       this.blob = new Blob([await this.adapter.readBinary(this.path)]);
       if (this.blob.size !== this.size) throw new Error('Package changed during read');
     }
@@ -61,6 +79,7 @@ class Reader {
 export class NotePackages {
   private cache = new Map<string, Index>();
   private queues = new Map<string, Promise<unknown>>();
+  private readonly plainWrites = new Map<string, { changes: number }>();
   private remember(path: string, value: Index): void {
     this.cache.delete(path); this.cache.set(path, value);
     let chars = [...this.cache.values()].reduce((n, v) => n + v.text.length, 0);
@@ -70,22 +89,31 @@ export class NotePackages {
     }
   }
   constructor(private app: App) {}
-  invalidate(path: string): void { this.cache.delete(path); }
+  invalidate(path: string): void {
+    const write = this.plainWrites.get(path);
+    if (write) write.changes++;
+    this.cache.delete(path);
+  }
   private async locked<T>(path: string, task: () => Promise<T>): Promise<T> {
     const old = this.queues.get(path) ?? Promise.resolve();
     const next = old.catch(() => undefined).then(task); this.queues.set(path, next);
     try { return await next; } finally { if (this.queues.get(path) === next) this.queues.delete(path); }
   }
-  private async index(path: string): Promise<Index> {
+  private async index(path: string, background = false): Promise<Index> {
     if (/^(?:[a-z]:|[\\/])|(?:^|[\\/])\.\.(?:[\\/]|$)/i.test(path)) throw new Error('Invalid vault path');
     const adapter = this.app.vault.adapter, stat = await adapter.stat(path);
     if (!stat || stat.type !== 'file') throw new Error('Note not found');
     const cached = this.cache.get(path);
-    if (cached && cached.size === stat.size && cached.mtime === stat.mtime) return cached;
-    const reader = new Reader(adapter, path, stat.size);
+    if (cached && cached.size === stat.size && cached.mtime === stat.mtime) {
+      if (background && cached.text.length > BACKGROUND_READ_LIMIT) throw new BackgroundReadLimit();
+      return cached;
+    }
+    const largeBackgroundRead = background && stat.size > BACKGROUND_READ_LIMIT;
+    const reader = new Reader(adapter, path, stat.size, largeBackgroundRead);
     const head = await reader.range(0, Math.min(4, stat.size));
     if (head.length < 4 || new DataView(head.buffer).getUint32(0, true) !== 0x04034b50) {
-      const value = { entries: [], text: await adapter.read(path), size: stat.size, mtime: stat.mtime, packed: false };
+      if (largeBackgroundRead) throw new BackgroundReadLimit();
+      const value = { entries: [], text: await reader.plainText(), size: stat.size, mtime: stat.mtime, packed: false };
       this.remember(path, value); return value;
     }
     // Recover a complete earlier checkpoint after interrupted append (scan bounded chunks).
@@ -108,13 +136,20 @@ export class NotePackages {
           }
           if (at !== length) continue;
           const note = entries.find(e => e.name === NOTE);
-          if (!note || note.size > 128e6) continue;
+          if (!note) continue;
+          if (background && note.size > BACKGROUND_READ_LIMIT) throw new BackgroundReadLimit();
+          if (note.size > MAX_NOTE_BYTES) throw new NoteSizeLimit();
           const text = decoder.decode(await this.entryBytes(reader, note));
           const value = { entries, text, size: stat.size, mtime: stat.mtime, packed: true };
           this.remember(path, value); return value;
-        } catch { /* an interrupted newer directory: find the last intact one */ }
+        } catch (error) {
+          if (error instanceof BackgroundReadLimit || error instanceof NoteSizeLimit) throw error;
+          // An interrupted newer directory: find the last intact checkpoint.
+        }
       }
-      if (!start) break; end = start + 21;
+      if (!start) break;
+      if (largeBackgroundRead) throw new BackgroundReadLimit();
+      end = start + 21;
     }
     throw new Error('No intact HandNote package checkpoint');
   }
@@ -130,6 +165,30 @@ export class NotePackages {
     return bytes;
   }
   read(path: string): Promise<string> { return this.locked(path, async () => (await this.index(path)).text); }
+  readForIndex(path: string): Promise<string | null> {
+    return this.locked(path, async () => {
+      try { return (await this.index(path, true)).text; } catch (error) {
+        if (error instanceof BackgroundReadLimit) return null;
+        throw error;
+      }
+    });
+  }
+  /** Only seed the cached text when the host delivered exactly our modify notification during
+   * process(). Every later event, including an external write preserving mtime and size,
+   * invalidates it normally. Adapters that cannot confirm our stamp take the fresh-read path. */
+  writePlain(file: TFile, text: string, checkCurrent: (disk: string) => void): Promise<void> {
+    const path = file.path;
+    return this.locked(path, async () => {
+      const seen = { changes: 0 }, mtime = Date.now();
+      this.plainWrites.set(path, seen);
+      try {
+        await this.app.vault.process(file, disk => { checkCurrent(disk); return text; }, { mtime });
+        if (seen.changes === 1 && file.path === path && file.stat.mtime === mtime) {
+          this.remember(path, { entries: [], text, size: file.stat.size, mtime, packed: false });
+        } else this.cache.delete(path);
+      } finally { this.plainWrites.delete(path); }
+    });
+  }
   isPacked(path: string): Promise<boolean> { return this.locked(path, async () => (await this.index(path)).packed); }
   entry(path: string, name: string): Promise<ArrayBuffer> {
     return this.locked(path, async () => {
@@ -142,6 +201,7 @@ export class NotePackages {
     await this.locked(file.path, async () => {
       const ix = await this.index(file.path); if (ix.packed) return;
       const bytes = new TextEncoder().encode(ix.text), entry = { name: NOTE, offset: 0, size: bytes.length, crc: crc32(bytes) };
+      if (bytes.length > MAX_NOTE_BYTES) throw new NoteSizeLimit();
       const head = localHeader(NOTE), tail = directory([entry], head.length + bytes.length + 16);
       const blob = new Blob([head, bytes, descriptor(entry), tail]);
       if (await this.app.vault.adapter.read(file.path) !== ix.text) throw new Error('Note changed during package conversion');
@@ -149,10 +209,14 @@ export class NotePackages {
       await this.app.vault.modifyBinary(file, await blob.arrayBuffer()); this.cache.delete(file.path);
     });
   }
-  private async append(path: string, ix: Index, files: { name: string; blob: Blob }[], signal?: AbortSignal): Promise<void> {
+  private async append(path: string, ix: Index, files: { name: string; blob: Blob }[], signal?: AbortSignal, noteText?: string, writing?: () => boolean): Promise<void> {
     const adapter = this.app.vault.adapter, entries = ix.entries.slice(); let offset = ix.size;
     let stamp = ix.mtime, writtenSize = ix.size, replaced = false;
+    const waitForPen = async () => {
+      while (writing?.()) await new Promise(resolve => setTimeout(resolve, 32));
+    };
     const write = async (bytes: ArrayBuffer) => {
+      await waitForPen();
       const before = await adapter.stat(path);
       if (!before || before.size !== writtenSize || before.mtime !== stamp) { replaced = true; throw new Error('Package changed during append'); }
       await adapter.appendBinary(path, bytes);
@@ -171,7 +235,12 @@ export class NotePackages {
         for (let at = 0; at < file.blob.size; at += CHUNK) {
           signal?.throwIfAborted();
           const bytes = new Uint8Array(await file.blob.slice(at, at + CHUNK).arrayBuffer());
-          crc = crcUpdate(crc, bytes); await write(bytes.buffer); offset += bytes.length;
+          // Mobile bridge calls and CRC work can otherwise occupy the next whole pen frame.
+          for (let n = 0; n < bytes.length; n += 256 * 1024) {
+            if (writing && n > 0) { await new Promise(r => setTimeout(r, 0)); await waitForPen(); }
+            crc = crcUpdate(crc, bytes.subarray(n, n + 256 * 1024));
+          }
+          await write(bytes.buffer); offset += bytes.length;
           await new Promise(r => setTimeout(r, 0));
         }
         entry.crc = (crc ^ 0xffffffff) >>> 0;
@@ -180,9 +249,12 @@ export class NotePackages {
       }
       await write(directory(entries, offset).buffer);
       const stat = await adapter.stat(path);
-      if (!stat) throw new Error('Package disappeared');
+      if (!stat || stat.size !== writtenSize || stat.mtime !== stamp) {
+        replaced = true;
+        throw new SaveRace();
+      }
       const note = files.find(f => f.name === NOTE);
-      this.remember(path, { entries, text: note ? await note.blob.text() : ix.text, size: stat.size, mtime: stat.mtime, packed: true });
+      this.remember(path, { entries, text: noteText ?? (note ? await note.blob.text() : ix.text), size: stat.size, mtime: stat.mtime, packed: true });
     } catch (e) {
       // Re-publish the old complete directory after failed/cancelled append; old note and
       // originals stay intact. A crash before this still recovers the earlier directory.
@@ -194,19 +266,26 @@ export class NotePackages {
   add(path: string, files: { name: string; blob: Blob }[], signal?: AbortSignal): Promise<void> {
     return this.locked(path, async () => { const ix = await this.index(path); if (!ix.packed) throw new Error('Not a package'); await this.append(path, ix, files, signal); });
   }
-  write(path: string, text: string, expected: string): Promise<void> {
+  write(path: string, text: string, expected: string, writing?: () => boolean): Promise<void> {
     return this.locked(path, async () => {
       const ix = await this.index(path);
-      if (ix.text !== expected) throw new Error('Note changed while saving; retry to preserve both revisions');
+      if (ix.text !== expected) throw new SaveRace();
       if (!ix.packed) throw new Error('Not a package');
-      const note = JSON.parse(text);
+      // Canonical notes place source references in the first line. Avoid parsing every
+      // stroke to validate the embedded files during autosave. Still accept older JSON.
+      const line = text.indexOf('\n');
+      const note = line > 0 && text[line - 1] === ',' && text.startsWith('"pages":[', line + 1)
+        ? JSON.parse(text.slice(0, line - 1) + '}') : JSON.parse(text);
       for (const source of note.sources ?? []) {
         if (!source.entry || source.containerId !== note.id) continue;
         for (const name of [source.entry, source.layoutEntry].filter(Boolean)) {
           if (!ix.entries.some(entry => entry.name === name)) throw new Error('An embedded original is missing after sync. Restore the original package before saving.');
         }
       }
-      await this.append(path, ix, [{ name: NOTE, blob: new Blob([text]) }]);
+      if (text === ix.text) return;
+      const blob = new Blob([text]);
+      if (blob.size > MAX_NOTE_BYTES) throw new NoteSizeLimit();
+      await this.append(path, ix, [{ name: NOTE, blob }], undefined, text, writing);
     });
   }
   async copy(path: string, target: string, text: string): Promise<void> {

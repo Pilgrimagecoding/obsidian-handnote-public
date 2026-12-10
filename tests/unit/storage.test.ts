@@ -5,6 +5,8 @@ import { serializeDocument } from '../../src/document/codec';
 import { createDocument } from '../../src/document/model';
 import { sanitizeEditorSettings, defaultEditorSettings } from '../../src/editor/settings';
 import { sanitizePluginSettings } from '../../src/plugin/plugin-settings';
+import { RecoveryStore, journalStrokeCount, restoreJournal, sameRecoveryContent, type JournalEntry } from '../../src/storage/recovery';
+import type { DataAdapter } from 'obsidian';
 
 test('save decision: write only over the revision we loaded', () => {
   const doc = createDocument();
@@ -37,6 +39,34 @@ test('external change decision', () => {
   assert.equal(decideExternalChange(theirs, { lastWrittenRevision: 7, docId: doc.id, dirty: true }), 'keep-local-and-resolve-on-save');
 });
 
+test('journal writes embed raw records, still read legacy entries, and clear after in-flight writes', async () => {
+  const files = new Map<string, string>();
+  const adapter = {
+    exists: async (path: string) => files.has(path), mkdir: async (path: string) => files.set(path, ''),
+    write: async (path: string, text: string) => files.set(path, text),
+    read: async (path: string) => files.get(path), remove: async (path: string) => files.delete(path),
+  } as unknown as DataAdapter;
+  const store = new RecoveryStore(adapter, 'plugin'), doc = createDocument();
+  const content = serializeDocument(doc);
+  const entry: JournalEntry = { path: 'my "note".handnote', docId: 'doc', baseRevision: 1, savedAt: 1, content };
+  const path = 'plugin/journal/doc.json';
+  await store.writeJournal(entry);
+  assert.deepEqual(JSON.parse(files.get(path)!).document, JSON.parse(content));
+  assert.deepEqual(await store.readJournal('doc'), entry);
+  files.set(path, JSON.stringify(entry));
+  assert.deepEqual(await store.readJournal('doc'), entry);
+  await Promise.all([store.writeJournal(entry), store.clearJournal('doc')]);
+  assert.equal(await store.readJournal('doc'), null);
+  await store.writeJournal(entry, () => false);
+  assert.equal(await store.readJournal('doc'), null);
+  assert.ok(sameRecoveryContent(content, serializeDocument({ ...doc, device: 'ipad', revision: 2 })));
+  doc.pages[0].width += 1;
+  assert.equal(sameRecoveryContent(content, serializeDocument(doc)), false);
+  const newer = { ...entry, savedAt: 7, content: serializeDocument(doc) };
+  await Promise.all([store.writeJournal(entry), store.clearJournal('doc'), store.writeJournal(newer)]);
+  assert.deepEqual(await store.readJournal('doc'), newer);
+});
+
 test('conflict copy names are unique and keep the extension', () => {
   const date = new Date(2026, 9, 18, 15, 32);
   const taken = new Set(['Notes/视觉伺服 (conflict 2026-10-18 1532).handnote']);
@@ -44,6 +74,16 @@ test('conflict copy names are unique and keep the extension', () => {
   assert.equal(p, 'Notes/视觉伺服 (conflict 2026-10-18 1532 2).handnote');
   assert.equal(conflictCopyPath('a.handnote', date, () => false), 'a (conflict 2026-10-18 1532).handnote');
   assert.ok(!p.split('/').pop()!.startsWith('_'), 'never starts with "_" (Remotely Save would skip it)');
+});
+
+test('recovery keeps damaged, unrelated and future records out of writable notebooks', () => {
+  const doc = createDocument(), text = serializeDocument(doc);
+  assert.ok(restoreJournal(text, doc));
+  assert.equal(restoreJournal(text, createDocument()), null);
+  assert.equal(restoreJournal(text.replace('"version":1', '"version":999'), doc), null);
+  assert.equal(restoreJournal(text.slice(0, -3), doc), null);
+  assert.equal(journalStrokeCount(text), 0);
+  assert.equal(journalStrokeCount(text.replace('"strokes":[\n', '"strokes":[\n{"id":"s1","tool":"ballpoint"},\n{"id":"s2","tool":"pencil"}\n')), 2);
 });
 
 test('settings are sanitized and defaults are complete', () => {

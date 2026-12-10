@@ -14,6 +14,12 @@ export type SaveDecision =
   | { action: 'conflict'; reason: string }
   | { action: 'missing' };
 
+/** Abort a compare-and-write before replacing an unexpected file. The caller may read the
+ * new revision, save it as a conflict copy, then try again with a higher local revision. */
+export class SaveRace extends Error {
+  constructor() { super('Note changed while saving; retry to preserve both revisions'); }
+}
+
 export function decideSave(diskText: string | null, expected: { docId: string; revision: number }): SaveDecision {
   if (diskText === null) return { action: 'missing' };
   if (diskText.trim() === '') return { action: 'write' }; // brand-new empty file

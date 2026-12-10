@@ -4,7 +4,9 @@ import { imageMime } from './mime';
 import { HandNoteEditor } from '../editor/handnote-editor';
 import { NotebookStrokeCache, parseDocument, serializeDocument } from '../document/codec';
 import { createDocument, defaultBackground, newId, paperById, type HandNoteDocument } from '../document/model';
-import { conflictCopyPath, decideExternalChange, decideSave } from '../storage/sync-guard';
+import { conflictCopyPath, decideExternalChange, decideSave, SaveRace } from '../storage/sync-guard';
+import { InkSaveTimers } from '../storage/ink-save-timers';
+import { journalStrokeCount, restoreJournal, sameRecoveryContent } from '../storage/recovery';
 import type HandNotePlugin from './main';
 import { registerSources } from '../rendering/doc-layer';
 import { t, tf } from '../ui/i18n';
@@ -13,9 +15,6 @@ import { pickNoteLink } from './links';
 
 export const VIEW_TYPE = 'handnote-view';
 export const EXTENSION = 'handnote';
-
-const SAVE_DELAY_MS = 1200;
-const JOURNAL_DELAY_MS = 400;
 
 /**
  * Editor view for .handnote files.
@@ -32,10 +31,14 @@ export class HandNoteView extends FileView {
   private dirty = false;
   private changeSeq = 0;
   private readOnly = false;
-  private saveTimer: number | null = null;
-  private journalTimer: number | null = null;
+  private readonly timers = new InkSaveTimers(
+    () => this.editor?.isWriting ?? false,
+    idle => this.writeJournal(idle),
+    idle => this.queueSave(idle),
+  );
   private saving: Promise<void> = Promise.resolve();
   private backedUp = false;
+  private observedRace = false;
   private loadToken = 0;
   /** opened from a damaged file: read-only, the user saves the recovered strokes as a copy */
   private recovered = false;
@@ -104,6 +107,7 @@ export class HandNoteView extends FileView {
     this.readOnly = false;
     this.recovered = false;
     this.backedUp = false;
+    this.observedRace = false;
     if (text.trim() === '') {
       doc = this.newDocument();
     } else {
@@ -136,12 +140,13 @@ export class HandNoteView extends FileView {
       return;
     }
     bindPackageSources(doc, file.path);
+    this.plugin.links?.opened(file, doc);
     this.doc = doc;
     this.baseRevision = doc.revision;
     this.lastWrittenRevision = doc.revision;
     this.dirty = false;
     this.mountEditor(doc, file);
-    await this.checkJournal(doc);
+    await this.checkJournal(doc, text);
   }
 
   async onUnloadFile(_file: TFile): Promise<void> {
@@ -245,10 +250,7 @@ export class HandNoteView extends FileView {
   }
 
   private destroyEditor(): void {
-    if (this.saveTimer !== null) window.clearTimeout(this.saveTimer);
-    if (this.journalTimer !== null) window.clearTimeout(this.journalTimer);
-    this.saveTimer = null;
-    this.journalTimer = null;
+    this.timers.cancel();
     this.editor?.destroy();
     this.editor = null;
   }
@@ -274,76 +276,82 @@ export class HandNoteView extends FileView {
     this.dirty = true;
     this.changeSeq++;
     this.editor?.setStatus('dirty');
-    if (this.saveTimer !== null) window.clearTimeout(this.saveTimer);
-    this.saveTimer = window.setTimeout(() => {
-      this.saveTimer = null;
-      void this.queueSave();
-    }, SAVE_DELAY_MS);
-    if (this.journalTimer !== null) window.clearTimeout(this.journalTimer);
-    this.journalTimer = window.setTimeout(() => {
-      this.journalTimer = null;
-      void this.writeJournal();
-    }, JOURNAL_DELAY_MS);
+    this.timers.schedule();
   }
 
   /** Commit the in-progress stroke and write immediately if there are unsaved changes. */
   async flush(): Promise<void> {
-    this.editor?.commitPending();
-    if (this.saveTimer !== null) {
-      window.clearTimeout(this.saveTimer);
-      this.saveTimer = null;
-    }
-    if (this.dirty) await this.queueSave();
-    else await this.saving;
+    let seq: number;
+    do {
+      this.editor?.commitPending();
+      this.timers.cancel();
+      seq = this.changeSeq;
+      if (this.dirty) await this.queueSave();
+      else await this.saving;
+    } while (this.dirty && seq !== this.changeSeq);
   }
 
-  private queueSave(): Promise<void> {
-    this.saving = this.saving.then(() => this.saveNow()).catch((e) => {
+  private queueSave(idle: () => boolean = () => true): Promise<void> {
+    this.saving = this.saving.then(() => this.saveNow(idle)).catch(async (e) => {
       console.error('HandNote save failed', e);
       this.editor?.setStatus('error');
       new Notice(tf('saveFailedNotice', { error: (e as Error).message }), 10000);
+      await this.writeJournal(idle);
     });
     return this.saving;
   }
 
-  private async saveNow(): Promise<void> {
+  private async saveNow(idle: () => boolean, retry = false): Promise<void> {
     const file = this.file;
     const doc = this.doc;
-    if (!file || !doc || this.readOnly || !this.dirty) return;
-    this.editor?.setStatus('saving');
+    if (!file || !doc || this.readOnly || !this.dirty || !idle()) return;
     const seqAtStart = this.changeSeq;
 
     const disk = await this.readDisk(file);
+    if (!idle()) return;
     const decision = decideSave(disk, { docId: doc.id, revision: this.baseRevision });
     if (decision.action === 'missing') {
       this.editor?.setStatus('error');
       new Notice(t('fileGoneNotice'), 10000);
+      await this.writeJournal(idle);
       return;
     }
-    if (decision.action === 'conflict' && disk !== null) {
-      await this.preserveConflict(file, disk, decision.reason);
+    if ((decision.action === 'conflict' || this.observedRace) && disk !== null) {
+      await this.preserveConflict(file, disk, decision.action === 'conflict' ? decision.reason : 'file changed while saving');
     }
+    if (!idle()) return;
     if (!this.backedUp && disk && decision.action === 'write') {
       await this.plugin.recovery.backup(doc.id, disk).catch(() => undefined);
       this.backedUp = true;
     }
 
+    const packages = notePackages(this.app);
+    const packed = await packages.isPacked(file.path);
+    if (!await this.strokeCache.prepare(doc, idle) || !idle()) return;
+    this.editor?.setStatus('saving');
     const newRev = Math.max(this.baseRevision, peekRevision(disk)) + 1;
-    doc.revision = newRev;
-    doc.modified = Date.now();
-    doc.device = this.plugin.settings.deviceId;
-    const text = serializeDocument(doc, this.strokeCache);
-    let raced: string | null = null;
-    if (await notePackages(this.app).isPacked(file.path)) await notePackages(this.app).write(file.path, text, disk ?? '');
-    else await this.app.vault.process(file, (current) => {
-      if (disk !== null && current !== disk) raced = current; // changed between read and write
-      return text;
-    });
-    if (raced !== null) await this.preserveConflict(file, raced, 'file changed while saving');
-
-    this.baseRevision = newRev;
-    this.lastWrittenRevision = newRev;
+    const metadata = { revision: newRev, modified: Date.now(), device: this.plugin.settings.deviceId };
+    const text = serializeDocument({ ...doc, ...metadata }, this.strokeCache);
+    // In particular, an edit followed by undo should not append another whole checkpoint.
+    const unchanged = packed && decision.action === 'write' && !this.observedRace && disk !== null && sameRecoveryContent(disk, text);
+    if (!unchanged) {
+      try {
+        if (packed) await packages.write(file.path, text, disk ?? '', () => this.editor?.isWriting ?? false);
+        else await packages.writePlain(file, text, current => { if (current !== disk) throw new SaveRace(); });
+      } catch (e) {
+        if (e instanceof SaveRace) {
+          this.observedRace = true;
+          packages.invalidate(file.path);
+          if (!retry) return this.saveNow(idle, true);
+        }
+        throw e;
+      }
+      Object.assign(doc, metadata);
+      this.baseRevision = this.lastWrittenRevision = newRev;
+      this.observedRace = false;
+    }
     if (this.changeSeq === seqAtStart) {
+      this.plugin.links?.opened(file, doc);
       this.dirty = false;
       this.editor?.setStatus('saved');
       await this.plugin.recovery.clearJournal(doc.id).catch(() => undefined);
@@ -353,12 +361,8 @@ export class HandNoteView extends FileView {
   }
 
   private async readDisk(file: TFile): Promise<string | null> {
-    try {
-      if (!(await this.app.vault.adapter.exists(file.path))) return null;
-      return await notePackages(this.app).read(file.path);
-    } catch {
-      return null;
-    }
+    if (!(await this.app.vault.adapter.exists(file.path))) return null;
+    return notePackages(this.app).read(file.path);
   }
 
   private async preserveConflict(file: TFile, content: string, reason: string): Promise<void> {
@@ -368,42 +372,41 @@ export class HandNoteView extends FileView {
     new Notice(tf('conflictNotice', { name: file.basename, reason, path: path.split('/').pop() ?? path }), 15000);
   }
 
-  private async writeJournal(): Promise<void> {
+  private async writeJournal(idle: () => boolean = () => true): Promise<void> {
     const doc = this.doc;
     const file = this.file;
     if (!doc || !file || !this.dirty) return;
     try {
-      await this.strokeCache.prepare(doc);
-      if (this.doc !== doc || this.file !== file || !this.dirty) return;
+      if (!await this.strokeCache.prepare(doc, idle) || !idle() || this.doc !== doc || this.file !== file || !this.dirty) return;
       await this.plugin.recovery.writeJournal({
         path: file.path,
         docId: doc.id,
         baseRevision: this.baseRevision,
         savedAt: Date.now(),
         content: serializeDocument(doc, this.strokeCache),
-      });
+      }, idle);
     } catch (e) {
       console.warn('HandNote journal write failed', e);
     }
   }
 
-  private async checkJournal(doc: HandNoteDocument): Promise<void> {
+  private async checkJournal(doc: HandNoteDocument, disk: string): Promise<void> {
+    const seq = this.changeSeq;
     const j = await this.plugin.recovery.readJournal(doc.id);
-    if (!j) return;
-    let jdoc: HandNoteDocument;
-    try {
-      jdoc = parseDocument(j.content).doc;
-    } catch {
-      await this.plugin.recovery.clearJournal(doc.id);
-      return;
-    }
-    if (serializeDocument({ ...jdoc, revision: doc.revision, modified: doc.modified, device: doc.device }) === serializeDocument(doc)) {
+    if (!j || this.doc !== doc || this.changeSeq !== seq) return;
+    if (sameRecoveryContent(disk, j.content)) {
       await this.plugin.recovery.clearJournal(doc.id);
       return;
     }
     const when = new Date(j.savedAt).toLocaleString();
-    new RecoveryModal(this.app, when, countStrokes(jdoc), countStrokes(doc), (restore) => {
-      if (restore && this.editor) {
+    new RecoveryModal(this.app, when, journalStrokeCount(j.content), countStrokes(doc), (restore) => {
+      if (this.doc !== doc || !this.editor || this.changeSeq !== seq) return;
+      if (restore) {
+        const jdoc = restoreJournal(j.content, doc);
+        if (!jdoc) {
+          new Notice(t('journalRestoreFailed'), 10000);
+          return;
+        }
         // Base the restored state on the revision it was written against. If the file has moved on
         // since (e.g. a sync delivered a newer version), the next save keeps that version as a
         // conflict copy instead of overwriting it.
@@ -427,8 +430,12 @@ export class HandNoteView extends FileView {
     const doc = this.doc;
     if (!file || !doc || !this.editor) return;
     await this.saving;
-    const disk = await this.readDisk(file);
-    if (disk === null) return;
+    let disk: string | null;
+    try { disk = await this.readDisk(file); } catch (e) {
+      console.warn('HandNote: changed file could not be read', e);
+      return;
+    }
+    if (disk === null || doc !== this.doc || file !== this.file || !this.editor) return;
     const d = decideExternalChange(disk, { lastWrittenRevision: this.lastWrittenRevision, docId: doc.id, dirty: this.dirty });
     if (d === 'ignore-own-write') return;
     if (d === 'keep-local-and-resolve-on-save') {
@@ -444,6 +451,7 @@ export class HandNoteView extends FileView {
         return;
       }
       bindPackageSources(res.doc, file.path);
+      this.plugin.links?.opened(file, res.doc);
       this.doc = res.doc;
       this.baseRevision = res.doc.revision;
       this.lastWrittenRevision = res.doc.revision;
@@ -472,7 +480,7 @@ export class RecoveryModal extends Modal {
   constructor(
     app: import('obsidian').App,
     private readonly when: string,
-    private readonly journalStrokes: number,
+    private readonly journalStrokes: number | '—',
     private readonly diskStrokes: number,
     private readonly done: (restore: boolean) => void,
   ) {

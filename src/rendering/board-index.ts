@@ -47,6 +47,9 @@ interface Grid {
   n: number;
   lastId: string;
   cells: Map<number, number[]>;
+  cellSize: number;
+  spanning: number[];
+  highlighterOrder: Map<string, number>;
   lod: Map<number, LodCell>;
   /** Visit stamps per stroke (deduplication while collecting). */
   stamp: Uint32Array;
@@ -76,6 +79,17 @@ export function roughBox(s: Stroke): [number, number, number, number] {
   }
   const r = (s.params.width || 1) * 1.5 + 1;
   b = [x0 - r, y0 - r, x1 + r, y1 + r];
+  // Saved display geometry can extend beyond the original samples (e.g. recognized straight
+  // highlighters). Include it when culling an exact repaint near a cell boundary.
+  if (s.geom) {
+    const { xs, ys, rs } = s.geom;
+    for (let i = 0; i < xs.length; i++) {
+      b[0] = Math.min(b[0], xs[i] - rs[i]);
+      b[1] = Math.min(b[1], ys[i] - rs[i]);
+      b[2] = Math.max(b[2], xs[i] + rs[i]);
+      b[3] = Math.max(b[3], ys[i] + rs[i]);
+    }
+  }
   boxes.set(s, b);
   return b;
 }
@@ -84,18 +98,24 @@ function key(cx: number, cy: number): number {
   return (cx + 32768) * 65536 + (cy + 32768);
 }
 
-function cellOf(v: number): number {
-  return Math.floor(v / CELL);
+function cellRangeFits(x0: number, y0: number, x1: number, y1: number, limit: number): boolean {
+  return Number.isSafeInteger(x0) && Number.isSafeInteger(y0) && Number.isSafeInteger(x1) &&
+    Number.isSafeInteger(y1) && (x1 - x0 + 1) * (y1 - y0 + 1) <= limit;
 }
 
 function addStroke(g: Grid, s: Stroke, i: number): void {
   const b = roughBox(s);
   if (!Number.isFinite(b[0])) return;
-  const cx0 = cellOf(b[0]);
-  const cy0 = cellOf(b[1]);
-  const cx1 = cellOf(b[2]);
-  const cy1 = cellOf(b[3]);
-  for (let cy = cy0; cy <= cy1; cy++)
+  if (s.tool === 'highlighter') {
+    const k = s.color + '|' + s.params.opacity;
+    if (!g.highlighterOrder.has(k)) g.highlighterOrder.set(k, i);
+  }
+  const cx0 = Math.floor(b[0] / g.cellSize), cy0 = Math.floor(b[1] / g.cellSize);
+  const cx1 = Math.floor(b[2] / g.cellSize), cy1 = Math.floor(b[3] / g.cellSize);
+  // An outlier sample (e.g. a tablet coordinate discontinuity) must not allocate a grid
+  // the size of its entire bounding rectangle when the document reopens.
+  if (!cellRangeFits(cx0, cy0, cx1, cy1, 64)) g.spanning.push(i);
+  else for (let cy = cy0; cy <= cy1; cy++)
     for (let cx = cx0; cx <= cx1; cx++) {
       const k = key(cx, cy);
       let list = g.cells.get(k);
@@ -103,7 +123,8 @@ function addStroke(g: Grid, s: Stroke, i: number): void {
       list.push(i);
     }
   // home cell (by centre) for the simplified drawing
-  const hk = key(cellOf((b[0] + b[2]) / 2), cellOf((b[1] + b[3]) / 2));
+  if (g.cellSize !== CELL) return;
+  const hk = key(Math.floor((b[0] + b[2]) / (2 * CELL)), Math.floor((b[1] + b[3]) / (2 * CELL)));
   let lc = g.lod.get(hk);
   if (!lc) g.lod.set(hk, (lc = { x0: b[0], y0: b[1], x1: b[2], y1: b[3], members: [], groups: null }));
   else {
@@ -125,7 +146,8 @@ function gridOf(page: Page): Grid {
   // strokes appended to the same array (a new stroke): add them; anything else: rebuild
   const appended = g && g.arr === arr && arr.length > g.n && (g.n === 0 || arr[g.n - 1]?.id === g.lastId);
   if (!g || !appended) {
-    g = { arr, n: 0, lastId: '', cells: new Map(), lod: new Map(), stamp: new Uint32Array(Math.max(16, arr.length * 2)), tick: 0 };
+    g = { arr, n: 0, lastId: '', cells: new Map(), cellSize: page.board ? CELL : 64,
+      spanning: [], highlighterOrder: new Map(), lod: new Map(), stamp: new Uint32Array(Math.max(16, arr.length * 2)), tick: 0 };
     grids.set(page, g);
   }
   if (g.stamp.length < arr.length) {
@@ -149,19 +171,18 @@ export function roughBounds(s: Stroke): { x: number; y: number; w: number; h: nu
 /** Strokes whose bounds meet the rectangle, in z-order (page order). */
 export function strokesIn(page: Page, r: [number, number, number, number]): Stroke[] {
   const arr = page.strokes;
-  const cx0 = cellOf(r[0]);
-  const cy0 = cellOf(r[1]);
-  const cx1 = cellOf(r[2]);
-  const cy1 = cellOf(r[3]);
+  const g = gridOf(page);
+  const cx0 = Math.floor(r[0] / g.cellSize), cy0 = Math.floor(r[1] / g.cellSize);
+  const cx1 = Math.floor(r[2] / g.cellSize), cy1 = Math.floor(r[3] / g.cellSize);
   const meets = (s: Stroke) => {
     const b = roughBox(s);
     return !(b[2] < r[0] || b[0] > r[2] || b[3] < r[1] || b[1] > r[3]);
   };
-  if ((cx1 - cx0 + 1) * (cy1 - cy0 + 1) > MAX_CELLS || !(Number.isFinite(cx0) && Number.isFinite(cy1))) return arr.filter(meets);
-  const g = gridOf(page);
+  if (!cellRangeFits(cx0, cy0, cx1, cy1, MAX_CELLS)) return arr.filter(meets);
   g.tick = (g.tick + 1) >>> 0 || 1;
   const t = g.tick;
   const idx: number[] = [];
+  for (const i of g.spanning) if (meets(arr[i])) idx.push(i);
   for (let cy = cy0; cy <= cy1; cy++)
     for (let cx = cx0; cx <= cx1; cx++) {
       const list = g.cells.get(key(cx, cy));
@@ -174,6 +195,12 @@ export function strokesIn(page: Page, r: [number, number, number, number]): Stro
     }
   idx.sort((a, b) => a - b);
   return idx.map((i) => arr[i]);
+}
+
+/** Order of the first stroke of each highlighter group across the entire page. Keep that
+ * order even when a clipped redraw omits the group's first stroke. */
+export function highlighterOrder(page: Page): ReadonlyMap<string, number> {
+  return gridOf(page).highlighterOrder;
 }
 
 function buildGroups(g: Grid, lc: LodCell): LodGroup[] {

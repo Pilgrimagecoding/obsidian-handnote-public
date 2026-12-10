@@ -1,7 +1,7 @@
 import { paintDocPage } from './doc-layer';
 import type { BoardFrame, HandNoteDocument, Page, PageBackground, Stroke } from '../document/model';
 import { BOARD_MARGIN, boardExtent, type Bounds } from '../document/board';
-import { paintStrokesSimplified, roughBounds, strokesIn, useSimplified } from './board-index';
+import { highlighterOrder, paintStrokesSimplified, roughBounds, strokesIn, useSimplified } from './board-index';
 import type { GeometryCache } from '../document/geometry-cache';
 import { CanvasPathSink, emitGeometry } from '../ink/outline';
 import { simplifyGeometry, type StrokeGeometry } from '../ink/stroke-builder';
@@ -52,7 +52,31 @@ export function documentBounds(rects: PageRect[]): { minX: number; maxX: number;
   return { minX, maxX, height };
 }
 
-const pathCache = new WeakMap<StrokeGeometry, Path2D>();
+// Native paths retain a copy of their outline for as long as a note's geometry is alive.
+// Limit two generations by point count; off-screen ink need not keep native paths forever.
+class InkPathCache {
+  private current = new WeakMap<StrokeGeometry, Path2D>();
+  private previous = new WeakMap<StrokeGeometry, Path2D>();
+  private points = 0;
+
+  get(g: StrokeGeometry): Path2D | undefined {
+    return this.current.get(g) ?? this.previous.get(g);
+  }
+
+  set(g: StrokeGeometry, path: Path2D): void {
+    const cost = Math.max(8, g.xs.length);
+    if (cost > 128_000) return;
+    if (this.points + cost > 128_000) {
+      this.previous = this.current;
+      this.current = new WeakMap();
+      this.points = 0;
+    }
+    this.current.set(g, path);
+    this.points += cost;
+  }
+}
+
+const pathCache = new InkPathCache();
 
 export function strokePath(g: StrokeGeometry): Path2D {
   let p = pathCache.get(g);
@@ -65,7 +89,7 @@ export function strokePath(g: StrokeGeometry): Path2D {
 }
 
 /** A transient, device-resolution outline for the opening frame of a dense notebook. */
-function screenInkPath(s: Stroke, g: StrokeGeometry, scale: number, paths?: Map<StrokeGeometry, Path2D>): Path2D {
+function screenInkPath(s: Stroke, g: StrokeGeometry, scale: number, paths?: InkPathCache): Path2D {
   if (!scale || s.dash || g.xs.length < 12) return inkPath(s, g);
   const hit = paths?.get(g);
   if (hit) return hit;
@@ -77,7 +101,7 @@ function screenInkPath(s: Stroke, g: StrokeGeometry, scale: number, paths?: Map<
   return path;
 }
 
-const dashCache = { dash: new WeakMap<StrokeGeometry, Path2D>(), dot: new WeakMap<StrokeGeometry, Path2D>() };
+const dashCache = { dash: new InkPathCache(), dot: new InkPathCache() };
 
 /** Outline path of a stroke, honouring its line style (dashed / dotted). */
 export function inkPath(s: Pick<Stroke, 'dash' | 'params'>, g: StrokeGeometry): Path2D {
@@ -134,7 +158,11 @@ function paintGrain(ctx: CanvasRenderingContext2D, w: number, h: number, pxPerUn
 
 export function paintPattern(ctx: CanvasRenderingContext2D, w: number, h: number, bg: PageBackground, pxPerUnit: number): void {
   if (bg.kind === 'blank') return;
-  const sp = bg.spacing;
+  let sp = Math.max(1, bg.spacing);
+  // Large imported sheets may span millions of paper units. Bound the number of segments
+  // submitted to a single native path even when only a viewport-sized bitmap is requested.
+  if (bg.kind === 'dots') sp = Math.max(sp, Math.sqrt(w) * Math.sqrt(h / MAX_PATTERN_DOTS));
+  else sp = Math.max(sp, (w + h) / MAX_PATTERN_LINES);
   // keep lines ~1 device px thick regardless of zoom, but never thicker than 0.6 units
   const lw = Math.min(0.6, 1 / Math.max(pxPerUnit, 0.01));
   ctx.save();
@@ -182,6 +210,7 @@ export interface PaintOptions {
   /** Device pixels per page unit, only for the initial approximation of a dense page. */
   previewScale?: number;
   useOpeningStrips?: boolean;
+  highlighterOrder?: ReadonlyMap<string, number>;
 }
 
 const canAddPath = typeof Path2D !== 'undefined' && typeof (Path2D.prototype).addPath === 'function';
@@ -198,6 +227,9 @@ export function paintStrokes(
   opts: PaintOptions = {},
   skip?: ReadonlySet<string>,
 ): number {
+  if (opts.clip && page.strokes.length >= 512) {
+    return paintStrokeList(ctx, strokesIn(page, opts.clip), cache, { ...opts, highlighterOrder: highlighterOrder(page) }, skip);
+  }
   return paintStrokeList(ctx, page.strokes, cache, opts, skip);
 }
 
@@ -219,7 +251,7 @@ function paintOpeningStrips(
   tile.height = Math.min(bottom - top, Math.max(1, Math.floor(1_000_000 / width)));
   const ink = tile.getContext('2d', { willReadFrequently: true });
   if (ink) {
-    const paths = new Map<StrokeGeometry, Path2D>();
+    const paths = new InkPathCache();
     ctx.save();
     try {
       ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -227,8 +259,9 @@ function paintOpeningStrips(
         ink.setTransform(1, 0, 0, 1, 0, 0);
         ink.clearRect(0, 0, width, tile.height);
         ink.setTransform(m.a, 0, 0, m.d, m.e - left, m.f - y);
-        paintStrokeList(ink, page.strokes, cache, { previewScale,
-          clip: [clip[0], (y - m.f - 1) / m.d, clip[2], (y + tile.height - m.f + 1) / m.d] }, skip, paths);
+        const strip: [number, number, number, number] = [clip[0], (y - m.f - 1) / m.d, clip[2], (y + tile.height - m.f + 1) / m.d];
+        paintStrokeList(ink, strokesIn(page, strip), cache, { previewScale,
+          clip: strip, highlighterOrder: highlighterOrder(page) }, skip, paths);
         ctx.drawImage(tile, left, y);
       }
     } finally {
@@ -247,7 +280,7 @@ export function paintStrokeList(
   cache: GeometryCache,
   opts: PaintOptions = {},
   skip?: ReadonlySet<string>,
-  paths?: Map<StrokeGeometry, Path2D>,
+  paths?: InkPathCache,
 ): number {
   const clip = opts.clip;
   const scale = opts.previewScale ? 2 ** Math.ceil(Math.log2(opts.previewScale)) : 0;
@@ -267,7 +300,10 @@ export function paintStrokeList(
     }
     grp.strokes.push(s);
   }
-  for (const grp of groups.values()) {
+  const order = opts.highlighterOrder;
+  const ordered = order && groups.size > 1 ? [...groups]
+    .sort(([a], [b]) => (order.get(a) ?? 0) - (order.get(b) ?? 0)).map(([, group]) => group) : groups.values();
+  for (const grp of ordered) {
     const merged = new Path2D();
     let any = false;
     for (const s of grp.strokes) {
@@ -445,7 +481,7 @@ export function paintBoard(
   paintItemsBelow(ctx, page, o.skip);
   const vis = strokesIn(page, view);
   if (!o.skip?.size && useSimplified(vis.length, pxPerUnit)) paintStrokesSimplified(ctx, page, view, pxPerUnit);
-  else paintStrokeList(ctx, vis, cache, { clip: view }, o.skip);
+  else paintStrokeList(ctx, vis, cache, { clip: view, highlighterOrder: highlighterOrder(page) }, o.skip);
   paintItemsAbove(ctx, page, o.skip);
 }
 

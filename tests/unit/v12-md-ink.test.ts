@@ -6,7 +6,7 @@ import { anchorText, pickAnchorLine, relocateLine, sampleBounds, type DocLines }
 import { createDocument, defaultBackground, FORMAT_VERSION } from '../../src/document/model';
 import { parseDocument, recoverDocument, requiredVersion, serializeDocument } from '../../src/document/codec';
 import { DEFAULT_PEN_PARAMS } from '../../src/ink/presets';
-import { annotationHasInk } from '../../src/inkmd/auto-open';
+import { annotationHasInk, ownsAnnotation } from '../../src/inkmd/auto-open';
 
 test('md-ink: annotations live beside Markdown; legacy paths remain discoverable', () => {
   assert.equal(annotationPath('Courses/ML/Lecture 3.md'), 'Courses/ML/Lecture 3.md.handnote');
@@ -158,20 +158,18 @@ test('md-ink: a note opens with its annotations only when its annotation file ho
   const none = () => false;
   const doc = createDocument({ width: 700, height: 1000, background: defaultBackground('blank') });
   doc.annotates = 'Notes/A.md';
-  assert.equal(annotationHasInk(null, 'Notes/A.md', none), false, 'no file');
-  assert.equal(annotationHasInk('  ', 'Notes/A.md', none), false, 'empty file');
-  assert.equal(annotationHasInk(serializeDocument(doc), 'Notes/A.md', none), false, 'every annotation cleared');
-  assert.equal(annotationHasInk('{"format":"obsidian-handnote",', 'Notes/A.md', none), false, 'unreadable');
+  assert.equal(annotationHasInk(doc), false, 'every annotation cleared');
   const inked = structuredClone(doc);
   inked.pages[0].strokes.push({ id: 's1', tool: 'fountain', color: '#000', params: { ...DEFAULT_PEN_PARAMS }, zoom: 1, hasPressure: true, engine: 2, created: 1, samples: [{ x: 10, y: 10, t: 0, p: 0.5 }, { x: 40, y: 12, t: 16, p: 0.5 }] });
-  assert.equal(annotationHasInk(serializeDocument(inked), 'Notes/A.md', none), true, 'ink');
+  assert.equal(annotationHasInk(inked), true, 'ink');
   const boxed = structuredClone(doc);
   boxed.pages[0].items = [{ id: 't1', type: 'text', x: 10, y: 10, w: 100, h: 30, created: 1, text: 'x', size: 16, color: '#000', font: 'sans', bold: false, italic: false, align: 'left', autoWidth: true }];
-  assert.equal(annotationHasInk(serializeDocument(boxed), 'Notes/A.md', none), true, 'a text box only');
+  assert.equal(annotationHasInk(boxed), true, 'a text box only');
   // renamed note whose old path is gone: still its annotations (as InkFileStore.load); another note's: not
-  assert.equal(annotationHasInk(serializeDocument(inked), 'Notes/B.md', none), true, 'old link, that note no longer exists');
-  assert.equal(annotationHasInk(serializeDocument(inked), 'Notes/B.md', (p) => p === 'Notes/A.md'), false, 'belongs to another existing note');
+  assert.equal(ownsAnnotation(inked, 'Notes/A.md', none), true);
+  assert.equal(ownsAnnotation(inked, 'Notes/B.md', none), true, 'old link, that note no longer exists');
+  assert.equal(ownsAnnotation(inked, 'Notes/B.md', (p) => p === 'Notes/A.md'), false, 'belongs to another existing note');
   const plain = structuredClone(inked);
   delete plain.annotates;
-  assert.equal(annotationHasInk(serializeDocument(plain), 'Notes/A.md', none), false, 'an ordinary HandNote note is no annotation file');
+  assert.equal(ownsAnnotation(plain, 'Notes/A.md', none), false, 'an ordinary HandNote note is no annotation file');
 });

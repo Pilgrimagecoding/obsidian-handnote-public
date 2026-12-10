@@ -2,7 +2,8 @@ import { FuzzySuggestModal, Notice, TFile, normalizePath, type App } from 'obsid
 import type HandNotePlugin from './main';
 import { notePackages } from '../storage/note-package';
 import { parseDocument, serializeDocument } from '../document/codec';
-import { documentLinks, linkNames, retargetDocument } from '../document/links';
+import { documentLinks, linkNames, retargetDocument, storedLinkTargets } from '../document/links';
+import type { HandNoteDocument } from '../document/model';
 import { fitTextBox } from '../rendering/items-paint';
 import { HandNoteView, EXTENSION } from './view';
 import { t, tf } from '../ui/i18n';
@@ -75,10 +76,12 @@ export class HandNoteLinks {
   /** source path → what was published for it */
   private readonly published = new Map<string, Record<string, number>>();
   private readonly timers = new Map<string, number>();
+  private indexing: Promise<void> = Promise.resolve();
   private saveTimer = 0;
   private republishTimer = 0;
   private ready = false;
   private triggering = false;
+  private stopped = false;
 
   constructor(
     private readonly plugin: HandNotePlugin,
@@ -112,6 +115,7 @@ export class HandNoteLinks {
       }),
     );
     plugin.register(() => {
+      this.stopped = true;
       for (const id of this.timers.values()) window.clearTimeout(id);
       window.clearTimeout(this.republishTimer);
       if (this.saveTimer) {
@@ -132,14 +136,19 @@ export class HandNoteLinks {
     const files = this.app.vault.getFiles().filter(isNote);
     let read = 0;
     for (const f of files) {
+      if (this.stopped) return;
       const c = cached.get(f.path);
       if (c && c.mtime === f.stat.mtime && c.size === f.stat.size) this.index.set(f.path, c);
       else {
-        await this.reindex(f, false);
+        // Keep the last known graph entry when a mobile adapter cannot read a
+        // large file in the background. Opening the note supplies fresh links.
+        if (c && !this.index.has(f.path)) this.index.set(f.path, c);
+        await this.enqueueIndex(f, false);
         // keep the interface responsive while a large vault is read the first time
         if (++read % 8 === 0) await new Promise((r) => window.setTimeout(r, 0));
       }
     }
+    if (this.stopped) return;
     this.ready = true;
     this.publishAll();
     if (read || cached.size !== files.length) this.changed();
@@ -152,20 +161,47 @@ export class HandNoteLinks {
       window.setTimeout(() => {
         this.timers.delete(path);
         const f = this.app.vault.getAbstractFileByPath(path);
-        if (isNote(f)) void this.reindex(f, true);
+        if (isNote(f)) void this.enqueueIndex(f, true);
       }, REINDEX_MS),
     );
   }
 
+  private enqueueIndex(file: TFile, publish: boolean): Promise<void> {
+    this.indexing = this.indexing.then(() => {
+      if (!this.stopped && this.app.vault.getAbstractFileByPath(file.path) === file) {
+        return this.reindex(file, publish);
+      }
+    });
+    return this.indexing;
+  }
+
   private async reindex(f: TFile, publish: boolean): Promise<void> {
-    let links: string[] = [];
+    const path = f.path;
+    const { mtime, size } = f.stat;
     try {
-      const text = await notePackages(this.app).read(f.path);
-      // most notes have no link: no need to parse them
-      if (text.includes('[[')) links = documentLinks(parseDocument(text).doc).map((l) => l.target);
+      const text = await notePackages(this.app).readForIndex(path);
+      if (text === null || this.stopped || f.path !== path || this.app.vault.getAbstractFileByPath(path) !== f ||
+          mtime !== f.stat.mtime || size !== f.stat.size) return;
+      this.indexLinks(f, storedLinkTargets(text), publish);
     } catch {
-      links = this.index.get(f.path)?.links ?? [];
+      // A transient read failure should be retried on the next open or change.
     }
+  }
+
+  /** The editor already has this note in memory, including packages that cannot
+   * be read cheaply by the background indexer on this device. */
+  opened(f: TFile, doc: HandNoteDocument): void {
+    if (this.stopped) return;
+    try {
+      this.indexLinks(f, documentLinks(doc).map(l => l.target), true);
+    } catch (error) {
+      // The graph can still be initializing when the workspace restores a tab.
+      // Index failures must never abort opening or saving the actual notebook.
+      console.warn('HandNote: indexing open note failed', error);
+    }
+  }
+
+  private indexLinks(f: TFile, links: string[], publish: boolean): void {
     const prev = this.index.get(f.path);
     this.index.set(f.path, { mtime: f.stat.mtime, size: f.stat.size, links });
     if (!publish) return;

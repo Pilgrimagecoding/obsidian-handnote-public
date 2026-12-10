@@ -64,12 +64,46 @@ function fixture() {
   vault.adapter = { exists: async p => files.has(p), read: async p => { if (!text.has(p)) throw Error('missing'); return text.get(p); }, rename: async (a,b) => vault.rename(files.get(a),b) };
   const app = { vault, workspace: { onLayoutReady() {}, on() {}, getLeavesOfType: () => [] } };
   const recovery = { async backup() {}, async clearJournal() {}, async readJournal() { return null; }, async writeJournal() {} };
-  const store = md => new InkFileStore(app, recovery, () => 'test-device', md, { status() {}, beforeSave() {}, reloaded() {} });
+  const store = (md, hooks = {}) => new InkFileStore(app, recovery, () => 'test-device', md, { status() {}, beforeSave() {}, reloaded() {}, ...hooks });
   const manager = new MdInkManager({ app, recovery, settings: { deviceId: 'test', editor: {} }, manifest: { version: 'test' }, registerEditorExtension() {}, registerEvent() {}, addTranslatedCommand() {}, registerView() {}, register() {} });
   manager.start();
-  return { files, text, vault, store, manager };
+  return { files, text, vault, store, manager, recovery };
 }
 function ink(md) { const doc = createDocument(); doc.annotates = md; return serializeDocument(doc); }
+
+test('workspace restore reads each visible annotated Markdown file once, postponing hidden tabs', async () => {
+  const f = fixture();
+  const md = Object.assign(new MarkdownView(), { file: await f.vault.create('restore.md', 'body'),
+    getMode: () => 'source', containerEl: { getClientRects: () => [] } });
+  const leaf = { view: md };
+  md.leaf = leaf;
+  const workspace = f.manager.plugin.app.workspace;
+  workspace.getLeavesOfType = () => [leaf];
+  const view = {};
+  f.manager.editorViewOf = () => view;
+  const doc = createDocument();
+  doc.annotates = md.file.path;
+  doc.pages[0].items = [{ id: 'label', type: 'text', text: 'label' }];
+  const sidecar = await f.vault.create('restore.md.handnote', serializeDocument(doc));
+  const original = f.vault.adapter.read;
+  let reads = 0;
+  f.vault.adapter.read = async path => { if (path === sidecar.path) reads++; return original(path); };
+  f.manager.autoOpen();
+  await f.manager.toggleQueue;
+  assert.equal(reads, 0);
+  workspace.activeLeaf = leaf;
+  f.manager.autoOpen();
+  f.manager.autoOpen();
+  await f.manager.toggleQueue;
+  assert.equal(reads, 1);
+  assert.equal(f.manager.layers.get(view).doc.pages[0].items[0].text, 'label');
+  await f.manager.close(view);
+  for (const content of ['', 'invalid json', ink(md.file.path)]) {
+    f.text.set(sidecar.path, content);
+    assert.equal(await f.store(md.file.path).load(true), null);
+    assert.equal(f.text.get(sidecar.path), content);
+  }
+});
 
 test('new annotations are beside Markdown and do not change Markdown text', async () => {
   const f = fixture(); await f.vault.create('Notes/a.md', '# Original');
@@ -77,12 +111,79 @@ test('new annotations are beside Markdown and do not change Markdown text', asyn
   assert.ok(f.files.has('Notes/a.md.handnote')); assert.equal(f.text.get('Notes/a.md'), '# Original');
   assert.equal(parseDocument(f.text.get(s.path)).doc.annotates, 'Notes/a.md'); await s.dispose();
 });
+test('an unreadable annotation is never replaced with an empty note or overwritten on flush', async () => {
+  const f = fixture(), path = 'blocked.md.handnote', original = ink('blocked.md');
+  await f.vault.create(path, original);
+  const s = f.store('blocked.md'); await s.load(); s.doc.pages[0].width += 25; s.markDirty();
+  const read = f.vault.adapter.read;
+  f.vault.adapter.read = () => Promise.reject(Error('Test adapter denied read'));
+  const second = f.store('blocked.md');
+  assert.equal(await second.load(), null);
+  assert.equal(second.readOnly, true);
+  await s.flush();
+  assert.equal(s.hasUnsavedChanges, true);
+  assert.equal(f.text.get(path), original);
+  f.vault.adapter.read = read;
+  await s.dispose(); await second.dispose();
+});
+test('a raced sync version stays on disk until its conflict copy succeeds', async () => {
+  const f = fixture(), md = 'race.md', original = ink(md);
+  await f.vault.create(md + '.handnote', original);
+  const s = f.store(md); await s.load();
+  const theirDoc = parseDocument(original).doc;
+  theirDoc.revision = 8; theirDoc.pages[0].width = 801;
+  const theirs = serializeDocument(theirDoc);
+  const process = f.vault.process, create = f.vault.create;
+  let first = true;
+  f.vault.process = async (file, fn) => {
+    if (first) { first = false; f.text.set(file.path, theirs); }
+    return process(file, fn);
+  };
+  f.vault.create = async () => { throw Error('Test adapter denied conflict copy'); };
+  s.doc.pages[0].width = 975; s.markDirty(); await s.flush();
+  assert.equal(f.text.get(s.path), theirs); assert.ok(s.hasUnsavedChanges);
+  f.vault.create = create; await s.flush();
+  const copy = [...f.text.keys()].find(path => path.includes('(conflict '));
+  assert.equal(f.text.get(copy), theirs);
+  const committed = parseDocument(f.text.get(s.path)).doc;
+  assert.equal(committed.revision, 9); assert.equal(committed.pages[0].width, 975);
+  await s.dispose();
+});
+test('final flush persists a new edit arriving during an earlier write', async () => {
+  const f = fixture(), md = 'last.md';
+  await f.vault.create(md + '.handnote', ink(md));
+  const s = f.store(md); await s.load(); s.doc.pages[0].width = 774; s.markDirty();
+  const process = f.vault.process;
+  let first = true;
+  f.vault.process = async (file, fn) => {
+    await process(file, fn);
+    if (first) { first = false; s.doc.pages[0].width = 809; s.markDirty(); }
+  };
+  await s.dispose();
+  assert.equal(parseDocument(f.text.get(s.path)).doc.pages[0].width, 809);
+  assert.equal(s.hasUnsavedChanges, false);
+});
 test('legacy annotations migrate byte-for-byte on first open', async () => {
   const f = fixture(), content = ink('Notes/a.md'); await f.vault.create('Notes/a.md', '# Original');
   await f.vault.create('HandNote annotations/Notes/a.handnote', content);
   const s = f.store('Notes/a.md'); assert.ok(await s.load());
   assert.equal(s.path, 'Notes/a.md.handnote'); assert.equal(f.text.get(s.path), content);
   assert.ok(!f.files.has('HandNote annotations/Notes/a.handnote')); await s.dispose();
+});
+test('slow pen stroke blocks both scheduled persistence jobs; cancel retries, flush persists immediately', async () => {
+  const f = fixture();
+  let writing = true, preparations = 0, journals = 0;
+  f.recovery.writeJournal = async () => { journals++; };
+  const s = f.store('pen.md', { isWriting: () => writing, beforeSave() { preparations++; } });
+  await s.load(); s.markDirty();
+  await new Promise(resolve => setTimeout(resolve, 1300));
+  assert.equal(preparations, 0); assert.equal(journals, 0); assert.ok(!f.files.has(s.path));
+  writing = false; // cancelled stroke: no additional markDirty call
+  await new Promise(resolve => setTimeout(resolve, 1400));
+  assert.equal(journals, 1); assert.ok(f.files.has(s.path));
+  writing = true; s.doc.pages[0].width = 898; s.markDirty();
+  await s.flush(); assert.equal(parseDocument(f.text.get(s.path)).doc.pages[0].width, 898);
+  await s.dispose();
 });
 test('a normal HandNote at the destination is never opened as Markdown ink or overwritten', async () => {
   const f = fixture(), ordinary = serializeDocument(createDocument());

@@ -1118,7 +1118,10 @@ export function geometryFromStored(geom: { xs: number[]; ys: number[]; rs: numbe
     if (ys[i] + r > y1) y1 = ys[i] + r;
   }
   if (n === 0) x0 = y0 = x1 = y1 = 0;
-  return { xs: xs.slice(0, n), ys: ys.slice(0, n), rs: rs.slice(0, n), dot: n === 1, bbox: [x0, y0, x1, y1] };
+  // Stored strokes are immutable. The render cache can share their points, including after
+  // a reload. Only an incomplete coordinate array needs trimming to its common length.
+  return { xs: xs.length === n ? xs : xs.slice(0, n), ys: ys.length === n ? ys : ys.slice(0, n),
+    rs: rs.length === n ? rs : rs.slice(0, n), dot: n === 1, bbox: [x0, y0, x1, y1] };
 }
 
 /**

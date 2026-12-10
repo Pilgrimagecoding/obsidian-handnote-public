@@ -33,7 +33,7 @@ import { InputDiagnostics } from '../input/diagnostics';
 import { BOARD_MIN_ZOOM, MAX_ZOOM, MIN_ZOOM, constrainBoardCamera, constrainCamera, previewTransform, screenToWorld, zoomAt, type Camera } from './camera';
 import { boardExtent, convertPagesToBoard, defaultBoardBackground, framesInOrder, isBoard } from '../document/board';
 import { confirmInEditor } from '../ui/ai-panels';
-import { roughBounds, strokesIn } from '../rendering/board-index';
+import { LOD_PX_PER_UNIT, roughBounds, strokesIn } from '../rendering/board-index';
 import { documentBounds, layoutPages, pageRenderBox, paintBoard, paintInkStroke, paintPageContent, paintPaper, renderPageToCanvas, type PageRect } from '../rendering/paint';
 import { LINE_HEIGHT, TEXT_PAD, assetDataUrl, paintItem, fitTextBox, linkAt, onImageLoaded, pencilFill, primeImage, registerAssets } from '../rendering/items-paint';
 import { emitDashedGeometry } from '../rendering/dash';
@@ -219,6 +219,8 @@ export class HandNoteEditor {
   private cam: Camera = { x: 0, y: 0, zoom: 1 };
   private renderedCam: Camera = { x: 0, y: 0, zoom: 1 };
   private firstNotebookPaint = true;
+  private denseScene = false;
+  private contentDirty = true;
   private refinementTimer = 0;
   private lastSceneRenderAt = 0;
   private lastCamChangeAt = 0;
@@ -228,6 +230,7 @@ export class HandNoteEditor {
   private viewW = 0;
   private viewH = 0;
   private dpr = 1;
+  private overscan = 0;
   private readOnly = false;
   private skipItems: ReadonlySet<string> = new Set();
   /** Whiteboard frames hidden from the scene while the lasso moves them (drawn by the lasso preview). */
@@ -498,6 +501,10 @@ export class HandNoteEditor {
 
   getDocument(): HandNoteDocument {
     return this.doc;
+  }
+
+  get isWriting(): boolean {
+    return this.active !== null || this.erase !== null;
   }
 
   /** Replace the document (e.g. reload after an external change). Keeps camera when possible. */
@@ -1100,7 +1107,17 @@ export class HandNoteEditor {
     }
     const w = Math.round(r.width);
     const h = Math.round(r.height);
-    const dpr = canvasDpr();
+    // Overscanned scene + two live ink layers. Obsidian can briefly report a huge viewport
+    // while restoring tabs. Shrink the invisible margin first to preserve native ink density.
+    const nativeDpr = canvasDpr();
+    const maxDpr = Math.min(8192 / Math.max(w, h), Math.sqrt(18_000_000 / (3 * w * h)));
+    // If even the three unpadded layers do not fit, use an integer screen-pixel multiple.
+    // A slightly fractional display scale makes WebKit resample all three layers each frame.
+    const dpr = nativeDpr / Math.max(1, Math.ceil(nativeDpr / maxDpr));
+    const sceneArea = Math.min(8_000_000 / (dpr * dpr), 18_000_000 / (dpr * dpr) - 2 * w * h);
+    const areaMargin = (Math.sqrt((w - h) ** 2 + 4 * sceneArea) - w - h) / 4;
+    const sideMargin = (8192 / dpr - Math.max(w, h)) / 2;
+    const margin = Math.min(Math.max(w, h) * SCENE_OVERSCAN, areaMargin, sideMargin);
     if (w === this.viewW && h === this.viewH && dpr === this.dpr) return;
     const first = this.viewW === 0 && !this.hiddenCam;
     if (this.hiddenCam) {
@@ -1110,6 +1127,8 @@ export class HandNoteEditor {
     this.viewW = w;
     this.viewH = h;
     this.dpr = dpr;
+    // Align scene and live pixels at common DPRs (1.25, 1.5, 2.625, …).
+    this.overscan = Math.max(0, Math.floor(margin / 8) * 8);
     this.measureSnap(r);
     this.placeCanvases();
     if (first) {
@@ -1178,22 +1197,19 @@ export class HandNoteEditor {
   }
 
   private sizeCanvas(c: HTMLCanvasElement, w: number, h: number, left: number, top: number): void {
-    c.width = Math.round(w * this.dpr);
-    c.height = Math.round(h * this.dpr);
+    const width = Math.max(1, Math.round(w * this.dpr));
+    const height = Math.max(1, Math.round(h * this.dpr));
+    if (c.width !== width || c.height !== height) {
+      // Release the old bitmap first (a landscape-to-portrait resize can otherwise allocate
+      // the new width times the old height before the new height is assigned).
+      c.height = 0;
+      c.width = width;
+      c.height = height;
+    }
     c.style.width = `${w}px`;
     c.style.height = `${h}px`;
     c.style.left = `${left}px`;
     c.style.top = `${top}px`;
-  }
-
-  /**
-   * Overscan of the scene canvas (CSS px), a multiple of 8 so that it is a whole number of device
-   * pixels at every common pixel ratio (1, 1.25, 1.5, 2, 2.625, 3…). With a fraction (171 px at
-   * 1.5× = 256.5 device px) the scene canvas was placed half a device pixel away from the live ink
-   * layers, and every stroke jumped by that much when the pen lifted (0.12).
-   */
-  private get overscan(): number {
-    return Math.round((Math.max(this.viewW, this.viewH) * SCENE_OVERSCAN) / 8) * 8;
   }
 
   private flushPosition(): void {
@@ -1208,7 +1224,6 @@ export class HandNoteEditor {
   }
 
   private setCamera(c: Camera): void {
-    this.cancelRefinement();
     this.lastCamChangeAt = performance.now();
     const previous = this.cam;
     const prevZoom = previous.zoom;
@@ -1234,7 +1249,7 @@ export class HandNoteEditor {
   /** Schedule a scene re-render on the next frame. */
   requestScene(full = true): void {
     this.sceneDirty = true;
-    void full;
+    this.contentDirty ||= full;
     this.schedule();
   }
 
@@ -1259,7 +1274,7 @@ export class HandNoteEditor {
     if (this.active) this.perf.frame(now);
     if (this.inertia) this.stepInertia(now);
     if (this.active) this.renderActive();
-    if (this.sceneDirty) {
+    if (this.sceneDirty && !this.active) {
       const gestureActive = this.navigating || this.inertia !== null;
       // During navigation, re-render only if it is cheap; otherwise rely on the CSS preview transform —
       // but not for long once the bitmap is stretched a lot (zooming in showed enlarged pixels,
@@ -1270,7 +1285,14 @@ export class HandNoteEditor {
       const affordable = this.lastSceneRenderMs < GESTURE_RENDER_BUDGET_MS || now - this.lastCamChangeAt > GESTURE_PAUSE_MS;
       const stale = stretch > GESTURE_MAX_STRETCH && now - this.lastSceneRenderAt > GESTURE_RERENDER_MS && affordable;
       if (!gestureActive || this.lastSceneRenderMs < 7 || stale) {
-        this.renderScene();
+        if (!this.contentDirty && this.denseScene && this.cam.zoom === this.renderedCam.zoom &&
+            Math.max(Math.abs(this.cam.x - this.renderedCam.x), Math.abs(this.cam.y - this.renderedCam.y)) * this.cam.zoom < this.overscan) {
+          // A small pan is already covered by the overscanned bitmap, including incremental
+          // commits. The CSS camera transform in setCamera places it at the new position.
+          this.sceneDirty = false;
+        } else {
+          this.renderScene();
+        }
       } else {
         this.schedule();
       }
@@ -1286,8 +1308,11 @@ export class HandNoteEditor {
   renderScene(): void {
     const t0 = performance.now();
     this.sceneDirty = false;
+    this.contentDirty = false;
     this.cancelRefinement();
     const compact = this.paintSceneBand(0, this.scene.height, this.firstNotebookPaint);
+    this.denseScene = !this.boardMode && this.rects.some(r => r.page.strokes.length >= 512 &&
+      r.y <= this.cam.y + (this.viewH + this.overscan) / this.cam.zoom && r.y + r.h >= this.cam.y - this.overscan / this.cam.zoom);
     this.firstNotebookPaint = false;
     if (compact) this.refineAfterWriting();
     this.renderedCam = { ...this.cam };
@@ -1308,9 +1333,9 @@ export class HandNoteEditor {
     let y = 0;
     let bandHeight = 96;
     const step = () => {
-      if (this.destroyed || this.sceneDirty || !this.viewW) return;
+      if (this.destroyed || !this.viewW) return;
       if (document.visibilityState === 'hidden') return;
-      if (this.router.state !== 'Idle' || this.active || this.inertia || performance.now() - this.lastInkAt < 250) {
+      if (this.sceneDirty || this.router.state !== 'Idle' || this.active || this.inertia || performance.now() - this.lastInkAt < 650) {
         this.refinementTimer = window.setTimeout(step, 200);
         return;
       }
@@ -1323,28 +1348,35 @@ export class HandNoteEditor {
         ctx.beginPath();
         ctx.rect(0, y, this.scene.width, bottom - y);
         ctx.clip();
-        this.paintSceneBand(y, bottom, false);
+        this.paintSceneBand(y, bottom, false, 0, this.scene.width, this.renderedCam);
       } finally {
         ctx.restore();
       }
       y = bottom;
-      bandHeight = Math.max(16, Math.min(192, Math.round(bandHeight * 8 / Math.max(1, performance.now() - start))));
+      bandHeight = Math.max(8, Math.min(192, Math.round(bandHeight * 4 / Math.max(1, performance.now() - start))));
       this.refinementTimer = y < this.scene.height ? window.setTimeout(step, 16) : 0;
     };
     this.refinementTimer = window.setTimeout(step, 250);
   }
 
-  private paintSceneBand(top: number, bottom: number, opening: boolean): boolean {
+  private paintSceneBand(top: number, bottom: number, opening: boolean, left = 0, right = this.scene.width, cam = this.cam): boolean {
     const ctx = this.sceneCtx;
     const ov = this.overscan;
-    const cam = this.cam;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = cssVar(this.viewport, '--hn-desk', '#e9e9ec');
     ctx.fillRect(0, 0, this.scene.width, this.scene.height);
     this.sceneCtxTransform(ctx, cam, ov);
-    const vx0 = cam.x - ov / cam.zoom;
+    // Whiteboard level of detail is chosen from the number of visible strokes. Use the same
+    // view for a clipped update as for a full repaint whenever simplified ink is possible.
+    if (this.boardMode && this.dpr * cam.zoom < LOD_PX_PER_UNIT) {
+      left = 0;
+      right = this.scene.width;
+      top = 0;
+      bottom = this.scene.height;
+    }
+    const vx0 = cam.x + ((left - 1) / this.dpr - ov + this.snapX) / cam.zoom;
     const vy0 = cam.y + ((top - 1) / this.dpr - ov + this.snapY) / cam.zoom;
-    const vx1 = cam.x + (this.viewW + ov) / cam.zoom;
+    const vx1 = cam.x + ((right + 1) / this.dpr - ov + this.snapX) / cam.zoom;
     const vy1 = cam.y + ((bottom + 1) / this.dpr - ov + this.snapY) / cam.zoom;
     const shadow = cssVar(this.viewport, '--hn-page-shadow', 'rgba(0,0,0,0.12)');
     if (this.boardMode && this.rects[0]) {
@@ -1373,15 +1405,35 @@ export class HandNoteEditor {
   /** Paint one committed ink stroke onto the scene bitmap without a full re-render. */
   private paintCommitted(stroke: Stroke, r: PageRect): void {
     const ctx = this.sceneCtx;
+    const geometry = this.cache.get(stroke);
     this.sceneCtxTransform(ctx, this.renderedCam, this.overscan);
     ctx.save();
     ctx.translate(r.x, r.y);
+    if (stroke.tool === 'highlighter' || r.page.items.some(i => i.type === 'text' || i.type === 'formula')) {
+      // Recompose the paper, grouped highlighters, ink and text only where the new stroke
+      // changed pixels. Integer device bounds avoid a partially cleared antialiased edge.
+      const m = ctx.getTransform();
+      const [x0, y0, x1, y1] = geometry.bbox;
+      const left = Math.max(0, Math.floor(m.a * x0 + m.e) - 2);
+      const top = Math.max(0, Math.floor(m.d * y0 + m.f) - 2);
+      const right = Math.min(this.scene.width, Math.ceil(m.a * x1 + m.e) + 2);
+      const bottom = Math.min(this.scene.height, Math.ceil(m.d * y1 + m.f) + 2);
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      if (right > left && bottom > top) {
+        ctx.beginPath();
+        ctx.rect(left, top, right - left, bottom - top);
+        ctx.clip();
+        this.paintSceneBand(top, bottom, false, left, right, this.renderedCam);
+      }
+      ctx.restore();
+      return;
+    }
     if (!this.boardMode) {
       ctx.beginPath();
       ctx.rect(0, 0, r.w, r.h);
       ctx.clip();
     }
-    paintInkStroke(ctx, stroke, this.cache.get(stroke));
+    paintInkStroke(ctx, stroke, geometry);
     ctx.restore();
   }
 
@@ -1600,7 +1652,7 @@ export class HandNoteEditor {
       window.setTimeout(() => {
         if (this.destroyed || !this.router.contactCount) return;
         this.guard(() => {
-          if (this.router.liftAll(performance.now())) this.requestScene(true);
+          if (this.router.liftAll(performance.now())) this.requestScene(false);
         });
       }, 300);
     };
@@ -1697,7 +1749,7 @@ export class HandNoteEditor {
     // A new contact stops the fling before hit-testing and mapping the first ink sample.
     if (this.inertia) {
       this.inertia = null;
-      this.requestScene(true);
+      this.requestScene(false);
       this.updateToolbar();
     }
     this.pinScroll();
@@ -1857,7 +1909,7 @@ export class HandNoteEditor {
         this.setCamera(c);
         // a finger / pen / mouse drag that keeps going past the end of the last page
         if (this.navigating) this.updatePull(this.pullOvershoot(c));
-        this.requestScene(true);
+        this.requestScene(false);
         return { ...this.cam };
       },
       drawKindFor: (p) => {
@@ -1980,7 +2032,7 @@ export class HandNoteEditor {
           this.inertia = { vx: velocity.vx, vy: velocity.vy, last: performance.now() };
           this.schedule();
         }
-        this.requestScene(true);
+        this.requestScene(false);
         this.updateToolbar();
       },
       undo: () => this.undo(),
@@ -2439,13 +2491,7 @@ export class HandNoteEditor {
     // A newly drawn stroke already has a fresh id. Replay still uses the idempotent add operation.
     a.page.page.strokes.push(stroke);
     this.history.record({ kind: 'add-strokes', pageId: a.page.page.id, strokes: [stroke] });
-    const hasTextAbove = a.page.page.items.some((i) => i.type === 'text');
-    if (stroke.tool === 'highlighter' || hasTextAbove) {
-      // highlighters are composited under ink, text boxes above it: needs a full scene render
-      this.renderScene();
-    } else {
-      this.paintCommitted(stroke, a.page);
-    }
+    this.paintCommitted(stroke, a.page);
     this.clearActive();
     this.updateToolbar();
     this.updateHud();
@@ -2721,7 +2767,7 @@ export class HandNoteEditor {
     this.sceneDirty = true;
     if (Math.hypot(it.vx, it.vy) < 0.02) {
       this.inertia = null;
-      this.requestScene(true);
+      this.requestScene(false);
       this.updateToolbar();
     } else this.schedule();
   }
@@ -2741,7 +2787,7 @@ export class HandNoteEditor {
       this.setCamera(want);
       this.wheelPullStep(dy, this.pullOvershoot(want));
     }
-    this.requestScene(true);
+    this.requestScene(false);
     this.updateToolbar();
   }
 

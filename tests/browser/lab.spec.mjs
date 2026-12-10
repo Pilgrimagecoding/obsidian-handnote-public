@@ -114,6 +114,72 @@ t('dense notebook opening keeps pen input responsive and cancels stale refinemen
   for (const [name, passed] of Object.entries(result)) assert(passed, name);
 });
 
+t('dense notebook writing with text and highlighters repaints only the new ink', async ({ page, base, assert, log }) => {
+  await open(page, base, '?fresh&mode=pen');
+  await stroke(page, toSamples([[0, 0], [8, 3]], { x0: 40, y0: 50, scale: 1 }));
+  await page.evaluate(() => {
+    const ed = window.__hn.editor;
+    // This standalone lab normally serializes the note synchronously to localStorage.
+    // Measure drawing independently of storage, which has its own regression coverage.
+    ed.host.onChange = () => {};
+    const doc = ed.getDocument(), pg = doc.pages[0], base = pg.strokes[0];
+    const strokes = Array.from({ length: 5050 }, (_, i) => {
+      const dx = i % 65 * 7, dy = Math.floor(i / 65) * 7;
+      return { ...base, id: 's-' + i, samples: base.samples.map(p => ({ ...p, x: p.x + dx, y: p.y + dy })),
+        geom: { xs: base.geom.xs.map(x => x + dx), ys: base.geom.ys.map(y => y + dy), rs: base.geom.rs } };
+    });
+    ed.setDocument({ ...doc, pages: [{ ...pg, strokes, items: [{ type: 'text', id: 'title', x: 110, y: 140,
+      w: 110, h: 42, text: 'Notes', font: 'sans', size: 32, color: '#228855', align: 'left', autoWidth: true }] }] });
+    ed.renderScene();
+  });
+  await page.click('.hn-pen-kind[data-kind="highlighter"]');
+  const result = await page.evaluate(async () => {
+    const ed = window.__hn.editor, viewport = ed.viewport, scene = ed.scene;
+    const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+    const send = (event, x, y) => {
+      const pt = ed.pageToClient(0, x, y);
+      viewport.dispatchEvent(new PointerEvent(event, { bubbles: true, pointerType: 'pen', pointerId: 7, isPrimary: true,
+        clientX: pt.x, clientY: pt.y, pressure: 0.5, button: event === 'pointermove' ? -1 : 0, buttons: event === 'pointerup' ? 0 : 1 }));
+    };
+    const hist = ed.cache.get.bind(ed.cache), render = ed.renderScene.bind(ed);
+    let counted = 0, full = 0;
+    ed.cache.get = s => { counted++; return hist(s); };
+    ed.renderScene = () => { full++; return render(); };
+    const costs = [], visits = [];
+    for (let i = 0; i < 2; i++) {
+      send('pointerdown', 110, 166);
+      for (let x = 111; x <= 161; x += 2) { send('pointermove', x, 166); await wait(12); }
+      counted = 0;
+      const start = performance.now();
+      send('pointerup', 161, 166);
+      costs.push(performance.now() - start);
+      visits.push(counted);
+    }
+    const count = ed.getDocument().pages[0].strokes.length, atLift = full;
+    const read = () => {
+      const pt = ed.pageToClient(0, 110, 166), r = scene.getBoundingClientRect();
+      return ed.sceneCtx.getImageData(Math.round((pt.x - r.left) * scene.width / r.width),
+        Math.round((pt.y - r.top) * scene.height / r.height - 3), 100, 7).data;
+    };
+    const before = read();
+    render();
+    const after = read();
+    let delta = 0;
+    for (let i = 0; i < before.length; i++) delta += Math.abs(before[i] - after[i]);
+    const prevY = ed.camera.y;
+    viewport.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 16 }));
+    await wait(80);
+    return { visits, costs, atLift, count, nativeInk: ed.dpr === window.devicePixelRatio, avgDelta: delta / before.length,
+      reusedPan: ed.camera.y !== prevY && ed.renderedCam.y === prevY && full === atLift };
+  });
+  log(JSON.stringify(result));
+  assert(result.count === 5052 && result.atLift === 0, 'two highlighters committed with no full scene render');
+  assert(result.visits.every(n => n < 512), 'small stroke looks up only overlapping ink');
+  assert(result.nativeInk, 'the tablet-sized viewport keeps its native ink density');
+  assert(result.avgDelta < 2, 'overlapping ink, highlights and text match a full repaint');
+  assert(result.reusedPan, 'small pan reused the existing scene');
+});
+
 t('Notebook feedback: reopen at the saved offset and zoom', async ({ page, base, assert }) => {
   await open(page, base);
   const expected = await page.evaluate(() => {
@@ -3239,6 +3305,111 @@ t('0.9 keyboard paste (Ctrl+V): text and images from the paste event; HandNote c
   assert((await strokeCount(page)) === n0 + 1, 'empty system text after a HandNote copy → the copied ink is pasted');
 });
 
+
+t('Markdown desktop: click text to type beside visible ink and drag the mouse to draw', async ({ page, base, assert }) => {
+  await page.goto(`${base}/experiments/ink-lab/md.html`);
+  await page.waitForFunction(() => window.__md?.layer.cv.w > 0);
+  const point = await page.evaluate(() => {
+    const { view } = window.__md;
+    const pos = view.state.doc.line(6).from + 2;
+    const rect = view.coordsAtPos(pos);
+    return { x: rect.left, y: (rect.top + rect.bottom) / 2, pos };
+  });
+  await page.mouse.move(point.x, point.y);
+  await page.mouse.down();
+  await page.mouse.move(point.x + 55, point.y + 5, { steps: 6 });
+  await page.mouse.up();
+  const before = await page.evaluate(() => window.__md.view.state.doc.toString());
+  assert(await page.evaluate(() => window.__md.store.doc.pages[0].strokes.length === 1), 'mouse drag over a line still draws once');
+  await page.mouse.click(point.x, point.y);
+  await page.keyboard.type('Mac');
+  const state = await page.evaluate(() => {
+    const { layer, store, view } = window.__md;
+    return { text: view.state.doc.toString(), strokes: store.doc.pages[0].strokes.length, ink: layer.inkCanvas.isConnected, focused: view.hasFocus };
+  });
+  assert(state.text === before.slice(0, point.pos) + 'Mac' + before.slice(point.pos), 'typing starts immediately at the clicked character');
+  assert(state.strokes === 1 && state.ink && state.focused, 'typing keeps the ink layer and leaves no dot from the click');
+  const pen = await page.evaluate(({ x, y }) => {
+    const { layer, store, view } = window.__md;
+    for (const [type, dx] of [['pointerdown', 0], ['pointermove', 8], ['pointerup', 16]]) {
+      view.scrollDOM.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerType: 'pen', pointerId: 55, button: 0, buttons: type === 'pointerup' ? 0 : 1, pressure: .6, clientX: x + dx, clientY: y }));
+    }
+    return { n: store.doc.pages[0].strokes.length, typing: layer.typing, shield: layer.shielded() };
+  }, point);
+  assert(pen.n === 2 && !pen.typing && pen.shield, 'a pen tablet or Pencil can immediately resume drawing');
+});
+
+t('Markdown dense ink: ordinary strokes append once and a long live stroke keeps its stable prefix', async ({ page, base, assert }) => {
+  await page.goto(`${base}/experiments/ink-lab/md.html`);
+  await page.waitForFunction(() => window.__md?.layer.cv.w > 0);
+  const result = await page.evaluate(async () => {
+    const { view, layer, store, settings } = window.__md;
+    const frame = () => new Promise(requestAnimationFrame);
+    const rect = view.coordsAtPos(view.state.doc.line(4).from);
+    const x = rect.left, y = (rect.top + rect.bottom) / 2;
+    const send = (type, dx, dy = 0) => view.scrollDOM.dispatchEvent(new PointerEvent(type, {
+      bubbles: true, cancelable: true, pointerType: 'pen', pointerId: 91, button: 0, buttons: type === 'pointerup' ? 0 : 1,
+      pressure: .65, clientX: x + dx, clientY: y + dy,
+    }));
+    settings.mdAutoGroup = false;
+    send('pointerdown', 0); send('pointermove', 4); send('pointerup', 8);
+    const template = layer.strokes[0];
+    store.doc.pages[0].strokes = Array.from({ length: 5050 }, (_, i) => ({ ...template, id: 'fixture-' + i }));
+    layer.setDocument(store.doc, false);
+    for (let i = 0; i < 4; i++) await frame();
+    let repaints = 0;
+    const draw = layer.renderInk.bind(layer);
+    layer.renderInk = (...args) => { repaints++; return draw(...args); };
+    send('pointerdown', 10, 25);
+    for (let i = 1; i <= 200; i++) {
+      send('pointermove', 10 + i, 25 + Math.sin(i / 12) * 8);
+      if (i % 7 === 0) layer.renderLive();
+    }
+    const prefix = layer.active.drawnStable;
+    send('pointerup', 211, 24);
+    await frame(); await frame();
+    return { count: layer.strokes.length, prefix, repaints, changed: !!store.doc.pages[0].strokes[5050].geom };
+  });
+  assert(result.count === 5051 && result.changed, 'dense annotated note retains its old ink and the new canonical stroke');
+  assert(result.prefix > 0 && result.repaints === 0, 'stable live geometry was painted and neither pointerup nor its next frame redrew the whole dense note');
+});
+
+t('Markdown dense ink: an overlapping text box keeps the same pixels as a full redraw', async ({ page, base, assert }) => {
+  await page.goto(`${base}/experiments/ink-lab/md.html`);
+  await page.waitForFunction(() => window.__md?.layer.cv.w > 0);
+  const comparison = await page.evaluate(async () => {
+    const { layer, store, view, settings } = window.__md;
+    settings.mdAutoGroup = false;
+    const rect = view.coordsAtPos(view.state.doc.line(5).from);
+    const target = { clientX: rect.left + 20, clientY: (rect.top + rect.bottom) / 2 };
+    const [x, y] = layer.docPoint(target, layer.geo());
+    store.doc.pages[0].items.push({ id: 'label', type: 'text', x, y: y - 20, w: 210, h: 40, rot: .05,
+      text: 'HandNote', size: 22, color: '#328046', align: 'left', font: 'sans', autoWidth: false });
+    for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame);
+    layer.renderInk();
+    for (const [type, dx] of [['pointerdown', 0], ['pointermove', 20], ['pointerup', 110]]) {
+      view.scrollDOM.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerType: 'pen', pointerId: 92,
+        button: 0, buttons: type === 'pointerup' ? 0 : 1, pressure: .7, clientX: target.clientX + dx, clientY: target.clientY }));
+    }
+    const canvas = layer.inkCanvas, ctx = canvas.getContext('2d'), r = canvas.getBoundingClientRect();
+    const scale = canvas.width / r.width;
+    const read = () => ctx.getImageData(Math.floor((target.clientX - r.x - 8) * scale), Math.floor((target.clientY - r.y - 28) * scale), 250, 110).data;
+    const partial = read();
+    layer.renderInk();
+    const full = read();
+    let max = 0, sum = 0, ink = 0;
+    for (let i = 0; i < full.length; i += 4) {
+      const alpha = full[i + 3], other = partial[i + 3];
+      if (alpha) ink++;
+      for (let c = 0; c < 4; c++) {
+        const diff = c === 3 ? Math.abs(alpha - other) : Math.abs(full[i + c] * alpha - partial[i + c] * other) / 255;
+        max = Math.max(max, diff); sum += diff;
+      }
+    }
+    return { max, mean: sum / (4 * ink), ink };
+  });
+  assert(comparison.ink > 0 && comparison.max <= 2 && comparison.mean <= .1, 'regional redraw agrees with a full redraw including antialiased foreground text: ' + JSON.stringify(comparison));
+});
 
 t('public MD Markdown: More > Exit leaves annotation mode',async({page,base,assert})=>{
   await page.goto(`${base}/experiments/ink-lab/md.html`);await page.waitForFunction(()=>window.__md);

@@ -4,7 +4,6 @@ import { FileView, MarkdownView, Notice, TFile, TFolder, editorInfoField, type W
 import { annotationPath, legacyAnnotationPath, relocatedChild, isMarkdownPath } from '../document/annotation-path';
 import { t } from '../ui/i18n';
 import { InkFileStore } from './ink-file';
-import { annotationHasInk } from './auto-open';
 import { MdInkLayer } from './md-ink-layer';
 import { openMarkdownExport } from '../plugin/md-export';
 import type HandNotePlugin from '../plugin/main';
@@ -216,44 +215,37 @@ export class MdInkManager {
       if (!(md instanceof MarkdownView) || !md.file) continue;
       const file = md.file;
       if (this.autoSeen.get(md) === file.path) continue;
+      // Restoring a workspace can attach many hidden editors. Open their
+      // annotation files when those tabs actually become visible.
+      if (md.leaf !== this.plugin.app.workspace.activeLeaf && !md.containerEl.getClientRects().length) continue;
       const editing = md.getMode() === 'source';
       // the editor is not attached yet: decided at the next workspace event
       if (editing && !this.editorViewOf(md)) continue;
       this.autoSeen.set(md, file.path);
       if (!editing || this.layerOf(md)?.file === file || [...this.layers.values()].some((l) => l.file === file)) continue;
-      void this.readAnnotation(file.path).then((text) => {
-        const vault = this.plugin.app.vault;
-        if (!annotationHasInk(text, file.path, (p) => vault.getAbstractFileByPath(p) instanceof TFile)) return;
-        return this.queue(async () => {
-          // still this note, still the editing view, ink not opened meanwhile
-          if (md.file !== file || md.getMode() !== 'source' || this.autoSeen.get(md) !== file.path) return;
-          const cur = this.layerOf(md);
-          if (cur?.file === file) return;
-          if (cur) await this.close(cur.view);
-          if ([...this.layers.values()].some((l) => l.file === file)) return;
-          await this.toggleNow(md);
-        });
+      void this.queue(async () => {
+        // Still this note, still editing, ink not opened meanwhile.
+        if (md.file !== file || md.getMode() !== 'source' || this.autoSeen.get(md) !== file.path) return;
+        const cur = this.layerOf(md);
+        if (cur?.file === file) return;
+        if (cur) await this.close(cur.view);
+        if ([...this.layers.values()].some((l) => l.file === file)) return;
+        await this.toggleNow(md, true);
       }).catch((e) => console.warn('HandNote: reading annotations failed', e));
     }
-  }
-
-  /** The note's annotation file (or its pre-beta.10 location), null when there is none. */
-  private async readAnnotation(mdPath: string): Promise<string | null> {
-    const adapter = this.plugin.app.vault.adapter;
-    for (const p of [annotationPath(mdPath), legacyAnnotationPath(mdPath)]) {
-      if (await adapter.exists(p)) return adapter.read(p);
-    }
-    return null;
   }
 
   async openAnnotations(path: string, leaf: WorkspaceLeaf): Promise<void> {
     const file = this.plugin.app.vault.getAbstractFileByPath(path);
     if (!(file instanceof TFile)) return;
     await leaf.setViewState({ type: 'markdown', state: { file: path, mode: 'source', source: false }, active: true });
-    if (leaf.view instanceof MarkdownView && !this.isOn(leaf.view)) await this.toggle(leaf.view);
+    await this.queue(async () => {
+      const md = leaf.view;
+      if (md instanceof MarkdownView && md.file === file && !this.isOn(md)) await this.toggleNow(md);
+    });
   }
 
-  private async toggleNow(md: MarkdownView): Promise<void> {
+  private async toggleNow(md: MarkdownView, automatic = false): Promise<void> {
     const cur = this.layerOf(md);
     if (cur) {
       await this.close(cur.view);
@@ -278,8 +270,16 @@ export class MdInkManager {
     const store = new InkFileStore(plugin.app, plugin.recovery, () => plugin.settings.deviceId, file.path, {
       status: (s) => layer?.setStatus(s),
       beforeSave: (d) => layer?.refreshAnchors(d),
+      isWriting: () => layer?.isWriting ?? false,
       reloaded: (d) => layer?.setDocument(d, store.readOnly),
     });
+    // Probe and mount share one decoded document. Previously automatic opening
+    // read and decoded a dense sidecar twice, once just to test if it had ink.
+    const doc = await store.load(automatic);
+    if (!doc || md.file !== file || md.getMode() !== 'source' || this.editorViewOf(md) !== ev) {
+      await store.dispose();
+      return;
+    }
     layer = new MdInkLayer(md, ev, store, {
       version: plugin.manifest.version,
       settings: () => plugin.settings.editor,
@@ -293,11 +293,6 @@ export class MdInkManager {
     }, this.editable);
     this.layers.set(ev, layer);
     this.setButton(md, true);
-    const doc = await store.load();
-    if (!doc) {
-      await this.close(ev);
-      return;
-    }
     if (other) {
       store.readOnly = true;
       new Notice(t('mdOtherTab'), 6000);

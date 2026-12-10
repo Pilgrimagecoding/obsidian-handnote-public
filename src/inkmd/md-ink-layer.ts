@@ -127,6 +127,9 @@ interface ActiveInk {
   created: number;
   /** shape pen: the stroke becomes the recognised shape */
   shape: boolean;
+  drawnStable: number;
+  drawnSamples: number;
+  tailRect?: [number, number, number, number];
 }
 
 interface ActiveErase {
@@ -196,6 +199,7 @@ export class MdInkLayer {
   private strokes: Stroke[] = [];
   /** stroke id → position of the start of its anchor line (mapped through edits) */
   private pos = new Map<string, number>();
+  private anchorsNeedRefresh = true;
   private readonly cache = new GeometryCache();
   private readonly boxes = new WeakMap<Stroke, Box>();
   private undoStack: UndoOp[] = [];
@@ -221,6 +225,8 @@ export class MdInkLayer {
   private readonly liveCanvas: HTMLCanvasElement;
   private readonly inkCtx: CanvasRenderingContext2D;
   private readonly liveCtx: CanvasRenderingContext2D;
+  /** Only the pixels under the changing tip are kept, so the rest of a long stroke stays put. */
+  private readonly tailPatch = document.createElement('canvas');
   private readonly sizer: HTMLElement | null;
   /** canvas rectangle in scroll-content px (visual); `ov`: over the note instead, at client (ol, ot), drawn at scroll top `st` and offset `px` */
   private cv = { left: 0, top: 0, w: 0, vw: 0, h: 0, dpr: 1, zoom: 0, ov: false, ol: 0, ot: 0, st: 0, px: 0 };
@@ -238,6 +244,7 @@ export class MdInkLayer {
   private baseWidth = 0;
   private active: ActiveInk | null = null;
   private erase: ActiveErase | null = null;
+  private mouseTextDown: PointerEvent | null = null;
   private pinch: Pinch | null = null;
   private lastInkEnd = 0;
   /** the last ordinary stroke written and when it ended (Date.now), for auto-grouping */
@@ -609,6 +616,7 @@ export class MdInkLayer {
 
   /** The annotations were loaded or replaced (sync, journal restore). */
   setDocument(doc: HandNoteDocument, readOnly: boolean): void {
+    this.anchorsNeedRefresh = true;
     this.readOnly = readOnly;
     this.bar.toggleClass('is-readonly', readOnly);
     this.strokes = doc.pages[0]?.strokes ?? [];
@@ -634,6 +642,10 @@ export class MdInkLayer {
 
   get storePath(): string {
     return this.store.path;
+  }
+
+  get isWriting(): boolean {
+    return this.active !== null || this.erase !== null;
   }
 
   externalChange(): Promise<void> {
@@ -712,8 +724,15 @@ export class MdInkLayer {
 
   /** Before saving: the anchors' lines as they are now. */
   refreshAnchors(doc: HandNoteDocument): void {
+    const page = doc.pages[0];
+    if (!page) return;
+    page.width = Math.max(100, Math.round(this.view.contentDOM.offsetWidth || 700));
+    page.height = Math.min(100000, Math.max(100, Math.round(this.view.contentHeight / this.hUnit())));
+    // Fresh ink and newly created objects are already anchored at the current layout.
+    // Existing positions need resolving after text edits, a reload or restoring history.
+    if (!this.anchorsNeedRefresh) return;
     const d = this.view.state.doc;
-    for (const st of doc.pages[0]?.strokes ?? []) {
+    for (const st of page.strokes) {
       const r = this.spanPos.get(st.id);
       if (!st.span || !st.anchor || !r) continue;
       const line = d.lineAt(Math.min(d.length, r.from));
@@ -725,25 +744,17 @@ export class MdInkLayer {
       st.span.t = line.text.slice(st.span.s, st.span.e).slice(0, 400);
       this.pos.set(st.id, line.from);
     }
-    for (const s of [...(doc.pages[0]?.strokes ?? []), ...(doc.pages[0]?.items ?? [])]) {
-      if ('samples' in s && s.span && this.spanPos.has(s.id)) continue;
+    const refreshLine = (s: Stroke | Item): void => {
+      if ('samples' in s && s.span && this.spanPos.has(s.id)) return;
       const p = this.pos.get(s.id);
-      if (!s.anchor || p === undefined) continue;
+      if (!s.anchor || p === undefined) return;
       const line = d.lineAt(Math.min(d.length, Math.max(0, p)));
       s.anchor.line = line.number;
       s.anchor.text = anchorText(line.text);
-    }
-    const page = doc.pages[0];
-    if (page) {
-      page.width = Math.max(100, Math.round(this.view.contentDOM.offsetWidth || 700));
-      page.height = Math.min(100000, Math.max(100, Math.round(this.view.contentHeight / this.hUnit())));
-    }
-  }
-
-  private commit(after: Stroke[]): void {
-    const before = this.strokes;
-    this.setStrokes(after);
-    this.pushUndo({ strokes: { before, after } });
+    };
+    page.strokes.forEach(refreshLine);
+    page.items.forEach(refreshLine);
+    this.anchorsNeedRefresh = false;
   }
 
   private pushUndo(op: UndoOp): void {
@@ -754,6 +765,7 @@ export class MdInkLayer {
   }
 
   private setStrokes(list: Stroke[]): void {
+    this.anchorsNeedRefresh = true;
     this.strokes = list;
     this.inkX = undefined;
     // highlighters on text restored by undo find their characters again
@@ -851,6 +863,7 @@ export class MdInkLayer {
   }
 
   private setItems(list: Item[]): void {
+    this.anchorsNeedRefresh = true;
     const page = this.page;
     if (!page) return;
     this.objects.deselect();
@@ -1118,6 +1131,7 @@ export class MdInkLayer {
 
   update(u: ViewUpdate): void {
     if (this.closed) return;
+    if (u.docChanged) this.anchorsNeedRefresh = true;
     if (u.docChanged && this.spanPos.size) {
       for (const [id, r] of this.spanPos) {
         // typing at either edge does not extend the highlight
@@ -1173,7 +1187,7 @@ export class MdInkLayer {
   }
 
   /** Where a stroke is drawn now, relative to where it was written (its line moved). */
-  private shift(s: Stroke): number {
+  private shift(s: Stroke, tops?: Map<number, number>, unit?: number): number {
     const a = s.anchor;
     if (!a) return 0;
     let p = this.pos.get(s.id);
@@ -1183,7 +1197,12 @@ export class MdInkLayer {
       this.pos.set(s.id, p);
     }
     const len = this.view.state.doc.length;
-    return this.view.lineBlockAt(Math.min(len, Math.max(0, p))).top / this.hUnit() - a.top;
+    let top = tops?.get(p);
+    if (top === undefined) {
+      top = this.view.lineBlockAt(Math.min(len, Math.max(0, p))).top / (unit ?? this.hUnit());
+      tops?.set(p, top);
+    }
+    return top - a.top;
   }
 
   /**
@@ -1422,7 +1441,7 @@ export class MdInkLayer {
     ctx.setTransform(dpr * sx, 0, 0, dpr * sy, dpr * (o.ox - r.left), dpr * (o.oy - r.top + dy * sy));
   }
 
-  private renderInk(): void {
+  private renderInk(region?: Box): void {
     this.needsInk = false;
     const ctx = this.inkCtx;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -1435,6 +1454,8 @@ export class MdInkLayer {
     const y0 = c.ov ? (c.ot - g.cy) / g.sy : ((c.top - o.oy) * g.bs) / g.sy;
     const y1 = c.ov ? (c.ot + c.h - g.cy) / g.sy : ((c.top + c.h - o.oy) * g.bs) / g.sy;
     const skip = this.skipStrokes;
+    const tops = new Map<number, number>();
+    const unit = this.hUnit();
     // text boxes, images and shapes are kept at today's layout (followLines): no shift
     if (page?.items.length) {
       this.docTransform(ctx, g, o, c, 0);
@@ -1442,9 +1463,13 @@ export class MdInkLayer {
     }
     for (const s of this.strokes) {
       if (skip.has(s.id)) continue;
-      const dy = this.shift(s);
+      const dy = this.shift(s, tops, unit);
       const b = this.box(s);
       if (b.y1 + dy < y0 || b.y0 + dy > y1) continue;
+      if (region) {
+        const [x0, top, x1, bottom] = this.cache.get(s).bbox;
+        if (x1 < region.x0 || x0 > region.x1 || bottom + dy < region.y0 || top + dy > region.y1) continue;
+      }
       this.docTransform(ctx, g, o, c, dy);
       const rows = this.spanChunks(s);
       if (rows) for (const gm of rows) paintInkStroke(ctx, s, gm);
@@ -1456,6 +1481,35 @@ export class MdInkLayer {
       paintItemsAbove(ctx, page, this.skipItems);
       ctx.globalAlpha = 1;
     }
+  }
+
+  /** Text boxes and formulas sit above ink. Recompose only the pixels touched by a new
+   * stroke there, including translucent glyphs and previously committed highlighters. */
+  private paintAppended(s: Stroke): void {
+    const ctx = this.inkCtx;
+    const g = this.geo();
+    const dy = this.shift(s);
+    this.docTransform(ctx, g, this.origin(g), this.cv, dy);
+    const geo = this.cache.get(s);
+    if (this.page?.items.some(it => it.type === 'text' || it.type === 'formula')) {
+      const tr = ctx.getTransform();
+      const [x0, y0, x1, y1] = geo.bbox;
+      const l = Math.floor(tr.a * x0 + tr.e) - 2, r = Math.ceil(tr.a * x1 + tr.e) + 2;
+      const t = Math.floor(tr.d * y0 + tr.f) - 2, b = Math.ceil(tr.d * y1 + tr.f) + 2;
+      ctx.save();
+      try {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.beginPath();
+        ctx.rect(l, t, r - l, b - t);
+        ctx.clip();
+        this.renderInk({ x0: (l - tr.e) / tr.a, x1: (r - tr.e) / tr.a,
+          y0: (t - tr.f) / tr.d + dy, y1: (b - tr.f) / tr.d + dy });
+      } finally { ctx.restore(); }
+      return;
+    }
+    const rows = this.spanChunks(s);
+    if (rows) for (const gm of rows) paintInkStroke(ctx, s, gm);
+    else paintInkStroke(ctx, s, geo);
   }
 
   /** The live canvas: the visible part of the note when the stroke started (it does not scroll meanwhile). */
@@ -1481,6 +1535,11 @@ export class MdInkLayer {
       l.ov = false;
     }
     this.place(this.liveCanvas, l.left, l.top, l.w, l.h, l.dpr);
+    if (this.active) {
+      this.active.drawnStable = 0;
+      this.active.drawnSamples = 0;
+      this.active.tailRect = undefined;
+    }
     this.liveCtx.setTransform(1, 0, 0, 1, 0, 0);
     this.liveCtx.clearRect(0, 0, this.liveCanvas.width, this.liveCanvas.height);
   }
@@ -1493,23 +1552,61 @@ export class MdInkLayer {
 
   private renderLive(): void {
     const a = this.active;
-    this.clearLive();
-    if (!a) return;
+    if (!a || a.drawnSamples === a.builder.rawCount) return;
+    a.drawnSamples = a.builder.rawCount;
     const ctx = this.liveCtx;
-    const st = a.builder.stable();
-    const tl = a.builder.tail(undefined);
-    const xs = [...st.xs, ...tl.xs];
-    const ys = [...st.ys, ...tl.ys];
-    const rs = [...st.rs, ...tl.rs];
-    const l = this.lv;
-    this.docTransform(ctx, a.geo, a.origin, l, 0);
-    ctx.fillStyle = a.tool === 'pencil' ? pencilFill(ctx, a.color) : a.color;
-    ctx.beginPath();
-    if (xs.length) emitStroke(new CanvasPathSink(ctx), xs, ys, rs, 0, xs.length === 1);
-    else if (a.builder.rawCount > 0) {
-      const s0 = a.builder.rawSamples[0];
-      ctx.arc(s0.x, s0.y, a.builder.params.width / 2, 0, Math.PI * 2);
+    if (a.tailRect) {
+      const [x, y, w, h] = a.tailRect;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(x, y, w, h);
+      ctx.drawImage(this.tailPatch, 0, 0, w, h, x, y, w, h);
+      a.tailRect = undefined;
     }
+    const st = a.builder.stable();
+    const n = st.xs.length;
+    this.docTransform(ctx, a.geo, a.origin, this.lv, 0);
+    ctx.fillStyle = a.tool === 'pencil' ? pencilFill(ctx, a.color) : a.color;
+    if (n > a.drawnStable) {
+      ctx.beginPath();
+      emitStroke(new CanvasPathSink(ctx), st.xs, st.ys, st.rs, Math.max(0, a.drawnStable - 1));
+      ctx.fill('nonzero');
+      a.drawnStable = n;
+    }
+    const { xs, ys, rs } = a.builder.tail();
+    if (xs.length && n) {
+      xs.unshift(st.xs[n - 1]); ys.unshift(st.ys[n - 1]); rs.unshift(st.rs[n - 1]);
+    } else if (!xs.length && !n) {
+      const p = a.builder.rawSamples[0];
+      xs.push(p.x); ys.push(p.y); rs.push(a.builder.params.width / 2);
+    }
+    if (!xs.length) return;
+    // Preserve the stable ink under the tail before painting it. One canvas for both
+    // parts keeps pencil/highlighter opacity continuous across their join.
+    const tr = ctx.getTransform();
+    let left = this.liveCanvas.width, right = 0, top = this.liveCanvas.height, bottom = 0;
+    for (let i = 0; i < xs.length; i++) {
+      left = Math.min(left, tr.a * (xs[i] - rs[i]) + tr.e);
+      right = Math.max(right, tr.a * (xs[i] + rs[i]) + tr.e);
+      top = Math.min(top, tr.d * (ys[i] - rs[i]) + tr.f);
+      bottom = Math.max(bottom, tr.d * (ys[i] + rs[i]) + tr.f);
+    }
+    const x = Math.max(0, Math.floor(left) - 2), y = Math.max(0, Math.floor(top) - 2);
+    const w = Math.min(this.liveCanvas.width, Math.ceil(right) + 2) - x;
+    const h = Math.min(this.liveCanvas.height, Math.ceil(bottom) + 2) - y;
+    if (w <= 0 || h <= 0) return;
+    const patch = this.tailPatch;
+    if (w > patch.width || h > patch.height) {
+      patch.width = Math.ceil(w / 32) * 32;
+      patch.height = Math.ceil(h / 32) * 32;
+    }
+    const pctx = patch.getContext('2d');
+    if (pctx) {
+      pctx.clearRect(0, 0, w, h);
+      pctx.drawImage(this.liveCanvas, x, y, w, h, 0, 0, w, h);
+      a.tailRect = [x, y, w, h];
+    }
+    ctx.beginPath();
+    emitStroke(new CanvasPathSink(ctx), xs, ys, rs, 0, xs.length === 1);
     ctx.fill('nonzero');
   }
 
@@ -1553,7 +1650,10 @@ export class MdInkLayer {
     this.on(sc, 'pointermove', (e) => this.pointerMove(e), cap);
     this.on(sc, 'pointerup', (e) => this.pointerEnd(e, false), cap);
     this.on(sc, 'pointercancel', (e) => this.pointerEnd(e, true), cap);
-    this.on(sc, 'lostpointercapture', (e) => this.router.lostCapture(e.pointerId, e.timeStamp), { capture: true });
+    this.on(sc, 'lostpointercapture', (e) => {
+      if (this.mouseTextDown?.pointerId === e.pointerId) this.mouseTextDown = null;
+      this.router.lostCapture(e.pointerId, e.timeStamp);
+    }, { capture: true });
     // with the shield up, no touch reaches the browser (no native scrolling, selection, loupe or
     // Scribble): the router pans and zooms, exactly as in a HandNote note. Without it (text tool,
     // typing) touches are native; two fingers still zoom.
@@ -1621,6 +1721,7 @@ export class MdInkLayer {
   private pointerDown(e: PointerEvent): void {
     // controls on the ink layer (selection bar) handle their own taps
     if ((e.target as Element | null)?.closest?.('.hn-ink-selbar')) return;
+    this.mouseTextDown = null;
     if (!this.shielded()) {
       // text tool / typing: the editor gets everything, except the Pencil with an ink tool
       // (typing ends: the Pencil writes again)
@@ -1630,13 +1731,29 @@ export class MdInkLayer {
     }
     e.preventDefault();
     e.stopPropagation();
+    // A trackpad click on a Markdown line requests the caret. Preserve mouse drawing and
+    // erasing over that same text by replaying the original down when it becomes a drag.
+    if (e.pointerType === 'mouse' && e.button === 0 && !e.ctrlKey && !e.metaKey && !e.altKey &&
+        !this.readOnly && !this.router.contactCount && !isObjectTool(this.tool) && this.tool !== 'laser' &&
+        this.under(e.clientX, e.clientY)?.closest('.cm-line')) {
+      this.mouseTextDown = e;
+      this.capture(e);
+      return;
+    }
+    this.routeDown(e);
+  }
+
+  private routeDown(e: PointerEvent): void {
     if (e.pointerType === 'pen') this.probe(e);
     if (!this.nav?.base) this.vpRect = this.view.scrollDOM.getBoundingClientRect();
     this.inertia = null;
     this.evt = e;
     const owner = this.router.down(this.normalize(e));
     this.evt = null;
-    if (owner === null) return;
+    if (owner !== null) this.capture(e);
+  }
+
+  private capture(e: PointerEvent): void {
     try {
       this.view.scrollDOM.setPointerCapture(e.pointerId);
     } catch {
@@ -1645,6 +1762,14 @@ export class MdInkLayer {
   }
 
   private pointerMove(e: PointerEvent): void {
+    const down = this.mouseTextDown;
+    if (down && down.pointerId === e.pointerId) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) <= 3) return;
+      this.mouseTextDown = null;
+      this.routeDown(down);
+    }
     if (this.router.ownerOf(e.pointerId) === undefined) return;
     e.preventDefault();
     e.stopPropagation();
@@ -1654,6 +1779,17 @@ export class MdInkLayer {
   }
 
   private pointerEnd(e: PointerEvent, cancelled: boolean): void {
+    const down = this.mouseTextDown;
+    if (down && down.pointerId === e.pointerId) {
+      this.mouseTextDown = null;
+      e.stopPropagation();
+      if (cancelled) return;
+      if (Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) <= 3) {
+        this.fingerTap(e.clientX, e.clientY, false);
+        return;
+      }
+      this.routeDown(down);
+    }
     if (this.router.ownerOf(e.pointerId) === undefined) return;
     e.stopPropagation();
     this.evt = e;
@@ -1832,7 +1968,7 @@ export class MdInkLayer {
    * A finger tap (the router saw one finger go down and up without moving): links, checkboxes,
    * fold arrows… are clicked; on text the editor becomes editable and the caret goes there.
    */
-  private fingerTap(x: number, y: number): void {
+  private fingerTap(x: number, y: number, touch = true): void {
     if (this.editable || this.readOnly) return;
     const target = this.under(x, y);
     if (!target || !this.view.scrollDOM.contains(target)) return;
@@ -1853,11 +1989,15 @@ export class MdInkLayer {
       }
       return;
     }
-    const pos = this.view.posAtCoords({ x, y });
+    const pos = this.withoutShield(() => this.view.posAtCoords({ x, y }));
     if (pos === null) return;
     this.typing = true;
     this.applyLock();
     this.view.dispatch({ selection: { anchor: pos } });
+    if (!touch) {
+      this.view.focus();
+      return;
+    }
     // the keyboard: focus from the touchend that follows (or now, without touch)
     this.focusPending = true;
     window.setTimeout(() => {
@@ -2382,10 +2522,11 @@ export class MdInkLayer {
       engine: tool === 'pencil' || experimental ? ENGINE_EXPERIMENTAL : ENGINE_VERSION,
       ink: INK_PIPELINE,
     });
-    this.active = { id: e.pointerId, tool, color: s.pens[tool].color, builder, geo, origin: this.origin(geo), t0: e.timeStamp, created: Date.now(), shape: s.drawShape && tool !== 'highlighter' };
+    this.active = { id: e.pointerId, tool, color: s.pens[tool].color, builder, geo, origin: this.origin(geo), t0: e.timeStamp, created: Date.now(), shape: s.drawShape && tool !== 'highlighter', drawnStable: 0, drawnSamples: 0 };
     this.liveCanvas.style.opacity = tool === 'highlighter' || tool === 'pencil' ? String(params.opacity) : '';
     this.placeLive();
     this.addSample(e, this.active);
+    this.renderLive();
     this.schedule();
   }
 
@@ -2445,15 +2586,23 @@ export class MdInkLayer {
     };
     stroke.geom = a.builder.commitGeometry();
     // shape pen: a shape / connector item, or an arrow head for a line nearby (as in a note)
+    let appended: Stroke | undefined;
     if (!(a.shape && this.commitShape(stroke))) {
       if (a.tool === 'highlighter' && this.host.settings().highlighterStraight) this.straighten(stroke);
       this.cache.set(stroke, geometryFromStored(stroke.geom));
       const laid = this.layOnText(stroke);
-      this.commit(this.autoGroup([...this.strokes, laid], laid, a.created));
+      const before = this.strokes;
+      const after = this.autoGroup([...before, laid], laid, a.created);
+      this.strokes = after;
+      if (this.page) this.page.strokes = after;
+      this.inkX = undefined;
+      this.store.markDirty();
+      this.pushUndo({ strokes: { before, after } });
+      appended = after[after.length - 1];
     } else this.lastInk = null;
     // the committed ink is drawn before the live layer is cleared: nothing blinks
-    this.placeCanvases();
-    this.renderInk();
+    if (this.placeCanvases() || this.needsInk || !appended) this.renderInk();
+    else this.paintAppended(appended);
     this.clearLive();
   }
 
@@ -3599,7 +3748,7 @@ export class MdInkLayer {
       this.layoutZoom();
       this.view.requestMeasure();
     }
-    for (const c of [this.inkCanvas, this.liveCanvas]) {
+    for (const c of [this.inkCanvas, this.liveCanvas, this.tailPatch]) {
       c.width = 0;
       c.height = 0;
     }

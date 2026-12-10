@@ -23,6 +23,7 @@ import { boardExtent } from './board';
 import { LINE_KINDS, fitConnector, normAngle, type Attachment, type Item, type ShapeKind, type TextAlign, type TextFont } from './items';
 import { MAP_LAYOUTS, MAP_LIMITS, MAP_THEMES, nodeId, type MapLayoutId, type MapThemeId, type MindNode } from '../mindmap/model';
 import { stripControl } from '../utils/text';
+import { readNotebookRecords, StrokeRecords } from './notebook-records';
 
 /**
  * .handnote file codec.
@@ -127,9 +128,10 @@ export function decodeGeometry(v: unknown): { xs: number[]; ys: number[]; rs: nu
   if (!Array.isArray(v)) return null;
   const arr = v as unknown[];
   if (arr.length === 0 || arr.length % 3 !== 0 || arr.length > 3 * 200000) return null;
-  const xs: number[] = [];
-  const ys: number[] = [];
-  const rs: number[] = [];
+  const count = arr.length / 3;
+  const xs = new Array<number>(count);
+  const ys = new Array<number>(count);
+  const rs = new Array<number>(count);
   let x = 0;
   let y = 0;
   let r = 0;
@@ -141,9 +143,10 @@ export function decodeGeometry(v: unknown): { xs: number[]; ys: number[]; rs: nu
     x += a;
     y += b;
     r += c;
-    xs.push(x / 100);
-    ys.push(y / 100);
-    rs.push(Math.max(0.005, r / 200));
+    const index = i / 3;
+    xs[index] = x / 100;
+    ys[index] = y / 100;
+    rs[index] = Math.max(0.005, r / 200);
   }
   return { xs, ys, rs };
 }
@@ -152,7 +155,7 @@ export function decodeSamples(pts: unknown, tilt?: unknown): InputSample[] {
   if (!Array.isArray(pts) || pts.length % 4 !== 0) throw new HandNoteParseError('bad sample array');
   const arr = pts as unknown[];
   const tl = Array.isArray(tilt) ? (tilt as unknown[]) : null;
-  const out: InputSample[] = [];
+  const out = new Array<InputSample>(arr.length / 4);
   const hasTilt = !!tl && tl.length === (arr.length / 4) * 2;
   let x = 0;
   let y = 0;
@@ -179,7 +182,7 @@ export function decodeSamples(pts: unknown, tilt?: unknown): InputSample[] {
       s.tx = tx;
       s.ty = ty;
     }
-    out.push(s);
+    out[i / 4] = s;
   }
   return out;
 }
@@ -325,29 +328,45 @@ function pageHeaderJson(page: Page): Record<string, unknown> {
  */
 export class NotebookStrokeCache {
   private readonly lines = new WeakMap<Stroke, string>();
+  // The Markdown editor adjusts these few fields in place when the underlying text moves.
+  // Keep snapshots only for anchored ink. Notebook geometry is immutable after commit.
+  private readonly anchors = new WeakMap<Stroke, { anchor?: Stroke['anchor']; span?: Stroke['span'] }>();
+
+  private current(stroke: Stroke): boolean {
+    if (!this.lines.has(stroke)) return false;
+    const saved = this.anchors.get(stroke);
+    const a = stroke.anchor, b = saved?.anchor, s = stroke.span, t = saved?.span;
+    return a?.line === b?.line && a?.text === b?.text && a?.top === b?.top &&
+      s?.s === t?.s && s?.e === t?.e && s?.t === t?.t && s?.oy === t?.oy && s?.h === t?.h;
+  }
 
   line(stroke: Stroke): string {
-    let line = this.lines.get(stroke);
-    if (line === undefined) {
-      line = strokeToJson(stroke);
-      this.lines.set(stroke, line);
+    if (this.current(stroke)) return this.lines.get(stroke)!;
+    const line = strokeToJson(stroke);
+    this.lines.set(stroke, line);
+    if (stroke.anchor || stroke.span) {
+      this.anchors.set(stroke, { anchor: stroke.anchor && { ...stroke.anchor }, span: stroke.span && { ...stroke.span } });
+    } else {
+      this.anchors.delete(stroke);
     }
     return line;
   }
 
   /** Split first-time encoding of a dense notebook across turns so input can run between batches. */
-  async prepare(doc: HandNoteDocument): Promise<void> {
+  async prepare(doc: HandNoteDocument, idle: () => boolean = () => true): Promise<boolean> {
+    if (!idle()) return false;
     let start = performance.now();
     for (const page of doc.pages) {
       for (const stroke of page.strokes) {
-        if (this.lines.has(stroke)) continue;
-        this.line(stroke);
-        if (performance.now() - start >= 5) {
+        if (!this.current(stroke)) this.line(stroke);
+        if (performance.now() - start >= 3) {
           await new Promise<void>((resolve) => setTimeout(resolve, 0));
+          if (!idle()) return false;
           start = performance.now();
         }
       }
     }
+    return true;
   }
 }
 
@@ -432,7 +451,7 @@ export function validateStroke(o: unknown, warnings: string[]): Stroke | null {
   if (samples.length === 0) return null;
   const color = str(r.color, '#000000');
   return {
-    id: str(r.id, newId('s')),
+    id: typeof r.id === 'string' ? r.id : newId('s'),
     tool,
     color: COLOR_RE.test(color) ? color : '#000000',
     params: sanitizeParams(tool, r.params as Record<string, number>),
@@ -773,7 +792,7 @@ function validateDocument(o: unknown, warnings: string[]): { doc: HandNoteDocume
       const page = validatePageHeader(po);
       if (!page) continue;
       const strokes = (po as Record<string, unknown>).strokes;
-      if (Array.isArray(strokes)) {
+      if (Array.isArray(strokes) || strokes instanceof StrokeRecords) {
         for (const so of strokes) {
           const s = validateStroke(so, warnings);
           if (s) page.strokes.push(s);
@@ -831,6 +850,20 @@ export function parseDocument(text: string): ParseResult {
   const warnings: string[] = [];
   if (text.trim() === '') {
     throw new HandNoteParseError('empty file');
+  }
+  if (text.length >= 256 * 1024) {
+    try {
+      const raw = readNotebookRecords(text);
+      if (raw) {
+        const result = validateDocument(raw, warnings);
+        if (!result.doc.pages.length) warnings.push('Document had no pages');
+        return { ...result, warnings, recovered: false };
+      }
+    } catch {
+      // Accept arbitrary valid JSON formatting, and use the existing damaged-file
+      // recovery path if even the normal JSON parser rejects it.
+      warnings.length = 0;
+    }
   }
   let parsed: unknown;
   try {

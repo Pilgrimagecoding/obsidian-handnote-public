@@ -23,9 +23,10 @@ const SRC_RE = new RegExp(`\\.${EXTENSION}(#.*)?$`, 'i');
 
 interface Mounted {
   path: string;
-  mtime: number;
-  width: number;
+  src: string;
 }
+
+type EmbedData = { doc: HandNoteDocument; geo: GeometryCache };
 
 export class EmbedManager {
   private observer: MutationObserver | null = null;
@@ -34,7 +35,9 @@ export class EmbedManager {
   private scheduled = false;
   private mounted = new WeakMap<HTMLElement, Mounted>();
   private live = new Set<HTMLElement>();
-  private docCache = new Map<string, { mtime: number; doc: HandNoteDocument; geo: GeometryCache }>();
+  private loading = new Map<string, Promise<EmbedData | null>>();
+  private pending = new WeakMap<HTMLElement, Promise<EmbedData | null>>();
+  private stopped = false;
 
   constructor(private readonly plugin: HandNotePlugin) {}
 
@@ -47,17 +50,19 @@ export class EmbedManager {
     this.plugin.registerEvent(
       app.vault.on('modify', (f) => {
         if (f instanceof TFile && f.extension === EXTENSION) {
-          this.docCache.delete(f.path);
+          this.loading.delete(f.path);
           this.refreshPath(f.path);
         }
       }),
     );
     this.plugin.registerEvent(
       app.vault.on('rename', (_f, oldPath) => {
-        this.docCache.delete(oldPath);
+        this.loading.delete(oldPath);
       }),
     );
     this.plugin.register(() => {
+      this.stopped = true;
+      this.loading.clear();
       for (const el of this.live) {
         el.querySelector('.hn-embed')?.remove();
         delete el.dataset.hnEmbed;
@@ -72,6 +77,7 @@ export class EmbedManager {
     this.scheduled = true;
     window.requestAnimationFrame(() => {
       this.scheduled = false;
+      if (this.stopped) return;
       this.scan(document.body);
       for (const el of [...this.live]) if (!el.isConnected) this.live.delete(el);
     });
@@ -84,7 +90,7 @@ export class EmbedManager {
       if (!SRC_RE.test(src)) return;
       // Obsidian may replace our content when it (re)loads the embed: re-mount if our node is gone
       const has = el.querySelector(':scope > .hn-embed');
-      if (el.dataset.hnEmbed === 'mounted' && has) return;
+      if (this.mounted.get(el)?.src === src && (this.pending.has(el) || (el.dataset.hnEmbed === 'mounted' && has))) return;
       void this.mount(el, src, ctx?.sourcePath ?? this.sourcePathFor(el));
     });
   }
@@ -105,18 +111,14 @@ export class EmbedManager {
     return f instanceof TFile ? f : null;
   }
 
-  private async loadDoc(file: TFile): Promise<{ doc: HandNoteDocument; geo: GeometryCache } | null> {
-    const c = this.docCache.get(file.path);
-    if (c && c.mtime === file.stat.mtime) return c;
+  private async loadDoc(file: TFile): Promise<EmbedData | null> {
     try {
       const text = await notePackages(this.plugin.app).read(file.path);
       const res = parseDocument(text);
       bindPackageSources(res.doc, file.path);
       registerAssets(res.doc.assets);
       registerSources(res.doc.sources);
-      const entry = { mtime: file.stat.mtime, doc: res.doc, geo: new GeometryCache() };
-      this.docCache.set(file.path, entry);
-      return entry;
+      return { doc: res.doc, geo: new GeometryCache() };
     } catch {
       return null;
     }
@@ -130,7 +132,23 @@ export class EmbedManager {
       el.dataset.hnEmbed = 'missing';
       return;
     }
-    const data = await this.loadDoc(file);
+    const path = file.path;
+    const wasConnected = el.isConnected;
+    this.live.add(el);
+    this.mounted.set(el, { path, src });
+    // Multiple embeds and DOM scans at startup share one decode. Once rendered,
+    // the previews no longer need a process-wide cache of every opened notebook.
+    let request = this.loading.get(path);
+    if (!request) {
+      request = this.loadDoc(file);
+      this.loading.set(path, request);
+    }
+    this.pending.set(el, request);
+    const data = await request;
+    if (this.loading.get(path) === request) this.loading.delete(path);
+    if (this.pending.get(el) !== request) return;
+    this.pending.delete(el);
+    if (this.stopped || (wasConnected && !el.isConnected) || el.getAttribute('src') !== src) return;
     // Obsidian sets classes/children asynchronously; clear its generic file placeholder
     el.empty();
     el.addClass('hn-embed-host');
@@ -144,7 +162,7 @@ export class EmbedManager {
     };
     box.addEventListener('click', open);
     // keep Obsidian's own embed click handling (which would open the raw file) out of the way
-    el.addEventListener('mousedown', (e) => e.stopPropagation());
+    box.addEventListener('mousedown', (e) => e.stopPropagation());
     if (!data) {
       box.createDiv({ cls: 'hn-embed-error', text: `HandNote: could not read ${file.name}` });
       return;
@@ -158,8 +176,6 @@ export class EmbedManager {
     const more = data.doc.pages.length - pages.length;
     const footer = box.createDiv({ cls: 'hn-embed-footer' });
     footer.setText(`✒ ${file.basename}${data.doc.pages[0]?.board ? ` · ${t('board')}` : ''}${more > 0 ? ` · +${more} more page${more > 1 ? 's' : ''}` : ''} · tap to edit`);
-    this.mounted.set(el, { path: file.path, mtime: file.stat.mtime, width });
-    this.live.add(el);
   }
 
   private refreshPath(path: string): void {

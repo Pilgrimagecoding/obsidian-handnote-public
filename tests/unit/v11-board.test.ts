@@ -193,3 +193,14 @@ test('board index: simplified drawing only when zoomed far out with many strokes
   assert.equal(useSimplified(5000, 1.5), false, 'normal zoom: exact ink');
   assert.equal(useSimplified(100, 0.2), false, 'few strokes: exact ink');
 });
+
+test('extreme stroke extents reopen in a bounded grid and remain selectable', () => {
+  for (const page of [createDocument().pages[0], createBoardDocument().pages[0]]) {
+    const normal = stroke([[3, 5], [10, 10]]);
+    const spanning = stroke([[-9e18, -1e20], [9e18, 1e20]]);
+    const remote = stroke([[1e20, 1e20], [1e20, 1e20]]);
+    page.strokes.push(spanning, normal, remote);
+    assert.deepEqual(strokesIn(page, [0, 0, 20, 20]), [spanning, normal]);
+    assert.deepEqual(strokesIn(page, [1e20, 1e20, 1e20, 1e20]), [remote]);
+  }
+});
