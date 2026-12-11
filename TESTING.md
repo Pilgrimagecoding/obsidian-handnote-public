@@ -2,6 +2,37 @@
 
 Three automated layers plus the manual iPad protocol.
 
+## Custom page export and clipboard (feature branch)
+
+- `npm run typecheck`: PASS (both TypeScript configurations).
+- `npm test`: 369 / 371 PASS. All seven new custom-range / clipboard unit tests pass.
+  The two failures in `tests/unit/pressure.test.ts` (engine 1 geometry and engine 2 beta.1
+  geometry snapshots) also fail with identical actual / expected hashes on an untouched
+  copy of upstream commit `e638c91` (362 / 364 PASS there).
+- `HN_ONLY='custom export:' HANDNOTE_CHROME=/path/to/chromium npm run test:browser`:
+  4 / 4 PASS in Chromium 158. Tests drive the More menu, reject invalid ranges, verify
+  all requested range forms, inspect ZIP entry names and PDF page counts, and read real
+  PNG clipboard contents for PNG / SVG / PDF exports. Mixed-size pages retain their
+  order and export snapshot; permission denial keeps the export ready for retry.
+- Full Chromium suite: 119 / 122 reported PASS, including all four new export tests.
+  The remaining toolbar-order, pen-panel slider-count and shape-pen scribble assertions
+  also fail when run on the untouched upstream baseline. Local-model / font cases log
+  SKIPPED when their optional assets are absent; the existing runner includes these in
+  its PASS count. Clipboard tests use isolated browser contexts and restore the previous
+  clipboard, so neither their permissions nor copied images affect later paste tests.
+- `npm run build`, `npm run package`, `npm run check:release`: PASS (25 release checks).
+- ESLint: new production modules and export-menu strings have zero errors (one plain-DOM
+  canvas warning). Linting the other modified TypeScript files still finds existing upstream
+  issues: 60 errors / 34 warnings versus 70 errors / 36 warnings on the untouched baseline,
+  with no new diagnostics in those files under the same lint toolchain.
+- Installable files: `release/handnote/{main.js,manifest.json,styles.css}`.
+
+The clipboard action does not invoke local saving or vault writing. It writes one PNG
+image, stacking multiple pages vertically and limiting the combined canvas to 8192 pixels
+per side and 16 million pixels. Safari user activation is preserved by passing a promised
+PNG to `ClipboardItem` and calling `clipboard.write` directly in the click task.
+Obsidian desktop and iPadOS / Safari device testing: NOT RUN.
+
 ## v0.8.1 (2026-10-22) — community-directory scan fixes
 
 Typecheck PASS; unit 182 / 182 (public) and 182 / 182 (private); browser 83 / 83 each; Obsidian

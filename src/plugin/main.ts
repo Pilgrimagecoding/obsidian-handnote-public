@@ -47,6 +47,7 @@ import { DocumentImporter, IMPORT_EXTENSIONS } from './import';
 import { ensureDocPage } from '../rendering/doc-layer';
 import { MdInkManager } from '../inkmd/md-ink-manager';
 import { openPdfExport, openDocumentExport } from './pdf-export';
+import type { ExportScope } from '../document/page-selection';
 import { HandNoteLinks, pickNoteLink } from './links';
 
 export default class HandNotePlugin extends Plugin {
@@ -609,7 +610,7 @@ export default class HandNotePlugin extends Plugin {
 
   async exportPage(view: HandNoteView, kind: 'png' | 'svg', index?: number): Promise<void> { openDocumentExport(this.app, view, kind, index === undefined ? undefined : false, index); }
 
-  exportDocument(view: HandNoteView, kind: 'png' | 'svg' | 'pdf', all?: boolean): void { openDocumentExport(this.app, view, kind, all); }
+  exportDocument(view: HandNoteView, kind: 'png' | 'svg' | 'pdf', scope?: ExportScope): void { openDocumentExport(this.app, view, kind, scope); }
 
   exportPdf(view: HandNoteView): void { openPdfExport(this.app, view); }
 }

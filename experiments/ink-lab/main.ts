@@ -1,4 +1,6 @@
 import { openDocumentExport } from '../../src/plugin/pdf-export';
+import type { App } from 'obsidian';
+import type { HandNoteView } from '../../src/plugin/view';
 /**
  * Ink Lab: the HandNote editor running in a plain web page (no Obsidian).
  * Used for Phase 1 prototyping and automated browser tests. Open index.html after `npm run lab`.
@@ -6,6 +8,7 @@ import { openDocumentExport } from '../../src/plugin/pdf-export';
 import { HandNoteEditor } from '../../src/editor/handnote-editor';
 import { defaultEditorSettings, sanitizeEditorSettings } from '../../src/editor/settings';
 import { createDocument } from '../../src/document/model';
+import type { ExportScope } from '../../src/document/page-selection';
 import { parseDocument, serializeDocument } from '../../src/document/codec';
 import { documentMenuActions } from '../../src/ui/document-actions';
 import { pagesToPdf } from '../../src/rendering/pdf-export';
@@ -214,7 +217,9 @@ const editor = new HandNoteEditor(container, loadDoc(), settings, {
   openLink: (linktext) => (((window as any).__links ??= { opened: [], pick: null }).opened.push(linktext)),
   pickLink: () => Promise.resolve(((window as any).__links ??= { opened: [], pick: null }).pick),
   menuActions: [
-    ...documentMenuActions(() => undefined),
+    ...documentMenuActions((action, scope) => {
+      if (action === 'png' || action === 'svg' || action === 'pdf') exportDocument(action, scope);
+    }),
     {
       get label() { return t('Clear document'); },
       diagnostic: true,
@@ -228,11 +233,16 @@ const editor = new HandNoteEditor(container, loadDoc(), settings, {
 });
 
 
+function exportDocument(format: 'png' | 'svg' | 'pdf', scope?: ExportScope): void {
+  openDocumentExport({ vault: { getAbstractFileByPath: () => null } } as unknown as App,
+    { file: { basename: 'Export test', parent: { path: '/' } }, editor, getDocument: () => editor.getDocument() } as unknown as HandNoteView, format, scope);
+}
+
 // test hooks
 (window as unknown as Record<string, unknown>).__hn = {
   setLanguage,
   pagesToPdf,
-  openDocumentExport: (format: 'png' | 'svg' | 'pdf', all?: boolean) => openDocumentExport({ vault: { getAbstractFileByPath: () => null } } as any, { file: { basename: 'Export test', parent: { path: '/' } }, editor, getDocument: () => editor.getDocument() } as any, format, all),
+  openDocumentExport: exportDocument,
   setDocRenderer, registerSources,
   setDocCacheBudget, ensureDocPage, docPageImage, docCacheStats,
   local,

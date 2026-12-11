@@ -21,6 +21,6 @@ export class Setting {
   el: any;
   constructor(parent: HTMLElement) { this.el = element('div',parent); }
   setName(name: string) { element('label',this.el,{text:name});return this; }
-  addButton(fn: (button: any) => void) { const el = element('button',this.el);const button = { setButtonText(s:string){el.textContent=s;return button;}, setCta(){return button;},onClick(cb:()=>void){el.onclick=cb;return button;} }; fn(button); return this; }
-  addText(fn:(text:any)=>void){const el=element('input',this.el);const tx={setValue(s:string){el.value=s;return tx;},onChange(cb:(s:string)=>void){el.oninput=()=>cb(el.value);return tx;}};fn(tx);return this;}
+  addButton(fn: (button: any) => void) { const el = element('button',this.el) as HTMLButtonElement;const button = { setButtonText(s:string){el.textContent=s;return button;}, setCta(){return button;},setDisabled(disabled:boolean){el.disabled=disabled;return button;},onClick(cb:()=>void){el.onclick=cb;return button;} }; fn(button); return this; }
+  addText(fn:(text:any)=>void){const el=element('input',this.el) as HTMLInputElement;const tx={inputEl:el,setValue(s:string){el.value=s;return tx;},setPlaceholder(s:string){el.placeholder=s;return tx;},onChange(cb:(s:string)=>void){el.oninput=()=>cb(el.value);return tx;}};fn(tx);return this;}
 }
