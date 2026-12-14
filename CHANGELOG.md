@@ -1,5 +1,11 @@
 # Changelog
 
+## HandNote 0.13.3 — Resume reading across devices
+
+- Optionally share the current page of paged notebooks and annotated PDFs through your existing vault sync.
+- Open notebooks follow newer pages when idle. Each device keeps its own zoom, page offset and whiteboard view.
+- Thanks to [@doronkeren](https://github.com/doronkeren) for proposing cross-device reading progress and testing on iPad in [PR #2](https://github.com/Pilgrimagecoding/obsidian-handnote-public/pull/2).
+
 ## HandNote 0.13.2 — Custom page exports and clipboard copying
 
 - Select individual pages or ranges for PNG, SVG and PDF export. Overlapping ranges preserve notebook order without duplicates.

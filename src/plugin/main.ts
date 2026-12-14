@@ -51,6 +51,7 @@ import { ensureDocPage } from '../rendering/doc-layer';
 import { MdInkManager } from '../inkmd/md-ink-manager';
 import { openPdfExport, openDocumentExport } from './pdf-export';
 import type { ExportScope } from '../document/page-selection';
+import { isReadingFile, ReadingProgress } from '../storage/reading-progress';
 import { HandNoteLinks, pickNoteLink } from './links';
 
 export default class HandNotePlugin extends Plugin {
@@ -58,6 +59,7 @@ export default class HandNotePlugin extends Plugin {
   embeds!: EmbedManager;
   settings!: HandNotePluginSettings;
   recovery!: RecoveryStore;
+  reading!: ReadingProgress;
   ai!: AIService;
   recognition!: HandwritingRecognitionService;
   local!: LocalRecognition;
@@ -100,19 +102,33 @@ export default class HandNotePlugin extends Plugin {
       const mode:unknown = this.app.loadLocalStorage('handnote:appendApproval');
       this.appendMode = mode === 'auto' || mode === 'session' ? mode : 'ask';
     }
+    this.reading = new ReadingProgress(this.app, () => new Notice(t('readingSyncFailed')));
     this.settings = sanitizePluginSettings(await this.loadData());
     // persist a freshly generated device id right away
     await this.saveData(this.settings);
     const dir = normalizePath(`${this.app.vault.configDir}/plugins/${this.manifest.id}`);
     this.recovery = new RecoveryStore(this.app.vault.adapter, dir, this.settings.backupsPerNote);
+    const refreshReading = () => {
+      if (this.reading.sync) for (const view of this.views()) view.refreshReading();
+    };
+    const progressChanged = (f: { path: string }) => {
+      if (this.reading.sync && isReadingFile(f.path)) refreshReading();
+    };
+    this.registerEvent(this.app.vault.on('create', progressChanged));
+    this.registerEvent(this.app.workspace.on('active-leaf-change', refreshReading));
+    this.registerDomEvent(window, 'focus', refreshReading);
     // A sync provider may preserve both size and mtime. Its modify event must still invalidate
     // the package checkpoint cache before views compare their revisions.
-    this.registerEvent(this.app.vault.on('modify', f => notePackages(this.app).invalidate(f.path)));
+    this.registerEvent(this.app.vault.on('modify', f => {
+      notePackages(this.app).invalidate(f.path);
+      progressChanged(f);
+    }));
     this.registerEvent(this.app.vault.on('delete', f => {
       notePackages(this.app).invalidate(f.path);
       if (f.path.endsWith('.handnote')) this.app.saveLocalStorage('handnote:position:' + f.path, null);
     }));
     this.registerEvent(this.app.vault.on('rename', (f, old) => {
+      progressChanged(f);
       notePackages(this.app).invalidate(old);
       notePackages(this.app).invalidate(f.path);
       if (old.endsWith('.handnote')) {
@@ -391,6 +407,7 @@ export default class HandNotePlugin extends Plugin {
     };
     this.registerDomEvent(document, 'visibilitychange', () => {
       if (document.visibilityState === 'hidden') flushAll();
+      else refreshReading();
     });
     this.registerDomEvent(window, 'pagehide', flushAll);
     this.registerDomEvent(window, 'blur', flushAll);
@@ -780,6 +797,23 @@ class HandNoteSettingTab extends PluginSettingTab {
         }),
     );
     toggle(containerEl, 'autoAddPage', 'autoAddPageDesc', () => s.editor.pullToAddPage, (v) => (s.editor.pullToAddPage = v));
+
+    section('reading');
+    new Setting(containerEl).setName(t('rememberReading')).setDesc(t('rememberReadingDesc')).addToggle(tg =>
+      tg.setValue(p.reading.remember).onChange(value => {
+        p.reading.configure(value, p.reading.sync);
+        this.display();
+      }));
+    new Setting(containerEl).setName(t('syncReading')).setDesc(t('syncReadingDesc')).addToggle(tg =>
+      tg.setValue(p.reading.sync).setDisabled(!p.reading.remember)
+        .onChange(value => {
+          p.reading.configure(p.reading.remember, value);
+          if (!value) return;
+          const view = this.app.workspace.getActiveViewOfType(HandNoteView);
+          const doc = view?.getDocument();
+          if (view?.file && doc && !doc.annotates && !doc.pages[0]?.board) void p.reading.shareSavedPage(view.file, doc.id);
+          for (const open of p.views()) open.refreshReading();
+        }));
 
     section('set.writing');
     new Setting(containerEl)

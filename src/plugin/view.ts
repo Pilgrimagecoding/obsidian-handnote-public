@@ -5,7 +5,9 @@ import { openEditor } from '../storage/editor-claim';
 import { notePackages, bindPackageSources } from '../storage/note-package';
 import { FileView, Modal, Notice, Platform, TFile, setIcon, type WorkspaceLeaf } from 'obsidian';
 import { imageMime } from './mime';
-import { HandNoteEditor, type ReadingPosition } from '../editor/handnote-editor';
+import { isBoard } from '../document/board';
+import { HandNoteEditor } from '../editor/handnote-editor';
+import type { ReadingSession } from '../storage/reading-progress';
 import { NotebookStrokeCache, parseDocument, serializeDocument } from '../document/codec';
 import { createDocument, createPage, defaultBackground, newId, paperById, type HandNoteDocument } from '../document/model';
 import { conflictCopyPath, decideExternalChange, decideSave, SaveRace } from '../storage/sync-guard';
@@ -46,6 +48,7 @@ export class HandNoteView extends FileView {
   private backedUp = false;
   private observedRace = false;
   private loadToken = 0;
+  private readingSession?: ReadingSession;
   /** opened from a damaged file: read-only, the user saves the recovered strokes as a copy */
   private recovered = false;
   private reviewingRecovery = false;
@@ -172,6 +175,8 @@ export class HandNoteView extends FileView {
       window.setTimeout(() => { if (token === this.loadToken) void this.plugin.mdInk?.openAnnotations(path, this.leaf); }, 0);
       return;
     }
+    const positions = await this.plugin.reading.forNote(file, doc.id, isBoard(doc));
+    if (token !== this.loadToken) return;
     bindPackageSources(doc, file.path);
     this.plugin.links?.opened(file, doc);
     this.doc = doc;
@@ -179,9 +184,12 @@ export class HandNoteView extends FileView {
     this.lastWrittenRevision = doc.revision;
     this.dirty = false;
     this.reviewingRecovery = true;
-    this.mountEditor(doc, file);
+    this.mountEditor(doc, positions);
     const pending = await this.checkJournal(doc, text);
-    if (token === this.loadToken && !pending) this.reviewingRecovery = false;
+    if (token === this.loadToken && !pending) {
+      this.reviewingRecovery = false;
+      this.refreshReading();
+    }
   }
 
   async onUnloadFile(_file: TFile): Promise<void> {
@@ -204,13 +212,23 @@ export class HandNoteView extends FileView {
     });
   }
 
-  private mountEditor(doc: HandNoteDocument, file: TFile): void {
+  refreshReading(): void {
+    const editor = this.editor, token = this.loadToken;
+    if (!editor || !this.readingSession) return;
+    this.readingSession.refresh(editor, () => token === this.loadToken && this.editor === editor &&
+      this.readingSession?.docId === this.doc?.id && !this.readOnly && !editor.isBoard &&
+      !this.reviewingRecovery && !this.observedRace && !this.contentEl.ownerDocument.hidden &&
+      this.contentEl.isConnected && editor.viewRect.w > 0, () => this.dirty);
+  }
+
+  private mountEditor(doc: HandNoteDocument, positions: ReadingSession): void {
+    this.readingSession = positions;
     this.plugin.handFont?.attach(this.contentEl.ownerDocument);
     this.editor = new HandNoteEditor(this.contentEl, doc, this.plugin.settings.editor, {
       isMobileApp: Platform.isMobileApp,
       useOpeningStrips: Platform.isDesktopApp || Platform.isAndroidApp,
-      loadPosition: () => this.app.loadLocalStorage('handnote:position:' + file.path) as ReadingPosition | null,
-      savePosition: position => this.app.saveLocalStorage('handnote:position:' + file.path, position),
+      loadPosition: positions.loadPosition,
+      savePosition: positions.savePosition,
       notify: (msg) => new Notice(msg, 4000),
       onChange: () => this.markDirty(),
       onSettingsChange: (s) => {
@@ -288,6 +306,8 @@ export class HandNoteView extends FileView {
   }
 
   private destroyEditor(): void {
+    this.readingSession?.cancel();
+    this.readingSession = undefined;
     this.appendGrant = undefined;
     this.appendNotice = undefined;
     this.timers.cancel();
@@ -324,6 +344,7 @@ export class HandNoteView extends FileView {
     let seq: number;
     do {
       this.editor?.commitPending();
+      void this.plugin.reading.flush();
       this.timers.cancel();
       seq = this.changeSeq;
       if (this.dirty) await this.queueSave();
@@ -622,6 +643,7 @@ export class HandNoteView extends FileView {
       this.editor.setDocument(res.doc, { keepCamera: true });
       this.editor.setReadOnly(res.readOnly);
       this.editor.setStatus('saved');
+      this.refreshReading();
       new Notice(tf('reloadedNotice', { name: file.basename }), 4000);
     } catch (e) {
       console.warn('HandNote: external change could not be parsed; keeping the open version', e);

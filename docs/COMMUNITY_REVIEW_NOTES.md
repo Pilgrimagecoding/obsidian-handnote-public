@@ -80,6 +80,11 @@ Notes are `.handnote` JSON files in the vault (`docs/FILE_FORMAT.md`). Every sav
 was not changed by sync since it was read (otherwise a conflict copy is kept); a recovery journal
 and backups protect unsaved strokes; damaged or newer-format files open read-only.
 
+Reading progress is local by default. With explicit per-device opt-in, HandNote uses Obsidian's
+Vault API to store notebook IDs, page IDs, indexes and times in a separate JSON file per device
+in `HandNote Sync/`. Vault events and returning to the foreground trigger a check. The user's
+sync service transfers the files. This feature adds no network requests or native file watchers.
+
 ## Scanner findings explained (scan of 0.8.0, 2026-10-22)
 
 | Finding | Explanation | Status |

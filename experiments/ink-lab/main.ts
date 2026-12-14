@@ -6,6 +6,7 @@ import type { HandNoteView } from '../../src/plugin/view';
  * Used for Phase 1 prototyping and automated browser tests. Open index.html after `npm run lab`.
  */
 import { HandNoteEditor } from '../../src/editor/handnote-editor';
+import { ReadingProgress } from '../../src/storage/reading-progress';
 import { defaultEditorSettings, sanitizeEditorSettings } from '../../src/editor/settings';
 import { createDocument } from '../../src/document/model';
 import type { ExportScope } from '../../src/document/page-selection';
@@ -240,6 +241,7 @@ function exportDocument(format: 'png' | 'svg' | 'pdf', scope?: ExportScope): voi
 
 // test hooks
 (window as unknown as Record<string, unknown>).__hn = {
+  ReadingProgress,
   setLanguage,
   pagesToPdf,
   openDocumentExport: exportDocument,

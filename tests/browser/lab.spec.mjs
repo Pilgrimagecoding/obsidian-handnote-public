@@ -198,6 +198,162 @@ t('Notebook feedback: reopen at the saved offset and zoom', async ({ page, base,
   assert(JSON.stringify(actual) === JSON.stringify(expected), JSON.stringify({ actual, expected }));
 });
 
+t('Notebook feedback: restore a synced page once, keep the local zoom and never move a writing pen', async ({ page, base, assert }) => {
+  await open(page, base, '?fresh&mode=pen');
+  const ids = await page.evaluate(() => {
+    const ed = window.__hn.editor;
+    ed.addPageAtEnd();
+    ed.addPageAtEnd();
+    ed.gotoPage(1);
+    ed.setView({ x: 30, y: ed.camera.y + 82, zoom: 2.5 });
+    ed.commitPending();
+    const key = 'handnote-lab-doc-position';
+    const ids = ed.getDocument().pages.map(p => p.id);
+    // Same host return value as the plugin. The target has moved since the other device saved it.
+    localStorage.setItem(key, JSON.stringify({ target: { pageId: ids[2], pageIndex: 1 }, local: JSON.parse(localStorage.getItem(key)) }));
+    return ids;
+  });
+  await open(page, base, '?mode=pen');
+  const restored = await page.evaluate(() => {
+    const h = window.__hn, ed = h.editor;
+    return [ed.currentPageIndex(), ed.camera.zoom, h.saves()];
+  });
+  assert(restored.join() === '2,2.5,0', 'page ID wins after reorder, local zoom retained without a save');
+  const ink = await page.evaluate(async ids => {
+    const ed = window.__hn.editor, viewport = document.querySelector('.hn-viewport');
+    const before = ed.camera;
+    const send = (type, x) => {
+      const p = ed.pageToClient(2, x, 100);
+      viewport.dispatchEvent(new PointerEvent(type, { bubbles:true, cancelable:true, pointerId:42, pointerType:'pen',
+        clientX:p.x, clientY:p.y, button:type === 'pointermove' ? -1 : 0, buttons:type === 'pointerup' ? 0 : 1, pressure:.6 }));
+    };
+    send('pointerdown', 110);
+    localStorage.setItem('handnote-lab-doc-position', JSON.stringify({ target: { pageId:ids[0], pageIndex:0 }, local:null }));
+    await new Promise(r => setTimeout(r, 360));
+    send('pointermove', 150);
+    send('pointerup', 175);
+    return [ed.currentPageIndex(), ed.getDocument().pages[2].strokes.length, JSON.stringify(ed.camera) === JSON.stringify(before)];
+  }, ids);
+  assert(ink.join() === '2,1,true', 'a later mark cannot relocate a live stroke');
+  await page.evaluate(() => localStorage.setItem('handnote-lab-doc-position',
+    JSON.stringify({ target: { pageId:'deleted', pageIndex:999 }, local:null })));
+  await open(page, base, '');
+  const fallback = await page.evaluate(() => {
+    const ed = window.__hn.editor, zoom = ed.camera.zoom;
+    ed.fitWidth();
+    return [ed.currentPageIndex(), ed.camera.zoom === zoom, ed.getDocument().pages[2].strokes.length];
+  });
+  assert(fallback.join() === '3,true,1', 'deleted page clamps to last page, fresh device fits width, original ink retained');
+});
+
+t('Notebook feedback: live handoff while open, including a delayed update during a stroke', async ({ page, base, assert }) => {
+  await open(page, base, '?fresh&mode=pen');
+  const result = await page.evaluate(async () => {
+    const h = window.__hn, ed = h.editor;
+    const wait = ms => new Promise(r => setTimeout(r, ms));
+    const until = async condition => {
+      const limit = performance.now() + 5000;
+      while (!condition()) {
+        if (performance.now() > limit) throw Error('Timed out on page ' + (ed.currentPageIndex() + 1));
+        await wait(40);
+      }
+    };
+    ed.addPageAtEnd();
+    ed.addPageAtEnd();
+    ed.gotoPage(0);
+    ed.commitPending();
+    const doc = ed.getDocument(), saved = h.saves(), zoom = ed.camera.zoom;
+    const files = new Map();
+    const ref = path => ({ name:path.split('/').pop(), path, stat:{size:files.get(path).length} });
+    const vault = {
+      getFolderByPath: () => ({children:[...files.keys()].map(ref)}),
+      getFileByPath: p => files.has(p) ? ref(p) : null,
+      read: async f => files.get(f.path),
+      create: async (p, data) => files.set(p, data),
+      process: async (f, fn) => files.set(f.path, fn(files.get(f.path))),
+    };
+    async function device() {
+      const local = new Map();
+      const progress = new h.ReadingProgress({vault, loadLocalStorage:k => local.get(k),
+        saveLocalStorage:(k,v) => local.set(k,v)}, () => { throw Error('storage error'); });
+      progress.configure(true,true);
+      const session = await progress.forNote({path:'sample.handnote'}, doc.id, false);
+      session.loadPosition();
+      return { session, progress, local };
+    }
+    const pc = await device(), pad = await device();
+    ed.host.savePosition = pad.session.savePosition;
+    const sendPage = async index => {
+      pc.session.savePosition({pageIndex:index,pageId:doc.pages[index].id,x:12,y:56,zoom:5,board:false});
+      await pc.progress.flush();
+      pad.session.refresh(ed, () => true);
+    };
+    await until(() => !ed.readingBusy);
+    await sendPage(3);
+    await until(() => ed.currentPageIndex() === 3);
+    const followed = ed.camera.zoom === zoom && h.saves() === saved;
+    const view = document.querySelector('.hn-viewport');
+    const pen = (type,x) => {
+      const p = ed.pageToClient(3,x,90);
+      view.dispatchEvent(new PointerEvent(type,{bubbles:true,cancelable:true,pointerId:9,pointerType:'pen',
+        clientX:p.x,clientY:p.y,button:type==='pointermove'?-1:0,buttons:type==='pointerup'?0:1,pressure:.6}));
+    };
+    pen('pointerdown',70);
+    pen('pointermove',100);
+    await sendPage(1);
+    await wait(480);
+    const busy = ed.isWriting && ed.currentPageIndex() === 3;
+    pen('pointermove',155);
+    pen('pointerup',180);
+    await until(() => ed.currentPageIndex() === 1);
+    const ink = doc.pages[3].strokes.length === 1 && doc.pages[1].strokes.length === 0;
+    await wait(380);
+    await pad.progress.flush();
+    const noEcho = files.size === 1 && pad.local.get('handnote:position:sample.handnote').at ===
+      JSON.parse([...files.values()][0]).marks[0].at;
+    await sendPage(2);
+    await wait(30);
+    ed.gotoPage(0);
+    await wait(1100);
+    await pad.progress.flush();
+    const localWins = ed.currentPageIndex() === 0 && files.size === 2;
+    pad.session.cancel();
+    return { followed, busy, ink, noEcho, localWins };
+  });
+  assert(result.followed, 'opened page 1 follows page 4, keeping the local zoom without saving the notebook');
+  assert(result.busy, 'the incoming page waits for pen up');
+  assert(result.ink, 'after idle the new page is shown and the stroke is still on page 4');
+  assert(result.noEcho, 'remote navigation keeps the original time and writes no shared progress back');
+  assert(result.localWins, 'a more recent local page turn cancels an older queued handoff');
+});
+
+t('Notebook feedback: erasing and text editing block a live page change', async ({ page, base, assert }) => {
+  await open(page, base, '?fresh&mode=pen');
+  const erased = await page.evaluate(() => {
+    const ed = window.__hn.editor, viewport = document.querySelector('.hn-viewport');
+    const target = ed.getDocument().pages[1].id;
+    ed.setTool('eraser');
+    const pt = ed.pageToClient(0, 120, 130);
+    const fire = type => viewport.dispatchEvent(new PointerEvent(type, {bubbles:true, cancelable:true,
+      pointerType:'pen', pointerId:21, clientX:pt.x, clientY:pt.y, button:0, buttons:type==='pointerdown'?1:0, pressure:.6}));
+    fire('pointerdown');
+    const safe = ed.isWriting && !ed.followReadingPage(target) && ed.currentPageIndex() === 0;
+    fire('pointerup');
+    return safe;
+  });
+  assert(erased, 'active eraser holds the page');
+  await page.click('.hn-tool[data-group="text"]');
+  const point = await page.evaluate(() => window.__hn.editor.pageToClient(0, 60, 250));
+  await page.mouse.click(point.x, point.y);
+  await page.fill('.hn-text-editor', '正在编辑');
+  const stable = await page.evaluate(() => {
+    const ed = window.__hn.editor;
+    return !ed.followReadingPage(ed.getDocument().pages[1].id) && ed.currentPageIndex() === 0 &&
+      document.querySelector('.hn-text-editor')?.value === '正在编辑';
+  });
+  assert(stable, 'incoming page leaves text input and draft in place');
+});
+
 t('Notebook feedback: draw and hold, short lift and opt out', async ({ page, base, assert }) => {
   await open(page, base, '?fresh&mode=pen');
   const line = Array.from({ length: 25 }, (_, i) => ({ x: 90 + i * 4, y: 105 + i, p: .5 }));

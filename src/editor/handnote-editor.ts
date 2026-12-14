@@ -87,11 +87,17 @@ export interface ReadingPosition {
   x: number;
   y: number;
   zoom: number;
+  viewWidth?: number;
+}
+
+interface PageResume {
+  target: Pick<ReadingPosition, 'pageId' | 'pageIndex'>;
+  local: ReadingPosition | null;
 }
 
 export interface EditorHost {
-  loadPosition?(): ReadingPosition | null;
-  savePosition?(position: ReadingPosition): void;
+  loadPosition?(): ReadingPosition | PageResume | null;
+  savePosition?(position: ReadingPosition, movedAt?: number): void;
   /** Obsidian Platform.isMobileApp (input-mode Auto detection). */
   isMobileApp?: boolean;
   useOpeningStrips?: boolean;
@@ -292,6 +298,8 @@ export class HandNoteEditor {
   private pointerInside = false;
   private hiddenCam: Camera | null = null;
   private positionTimer = 0;
+  private movedAt = 0;
+  private lastEditAt = -Infinity;
   private positionReady = false;
 
   private rafId = 0;
@@ -683,11 +691,34 @@ export class HandNoteEditor {
     return best;
   }
 
+  // Only follow a synced page after the current gesture / editing session has settled.
+  get readingBusy(): boolean {
+    return !this.positionReady || !this.viewW || this.destroyed || !!this.positionTimer ||
+      !!this.router.contactCount || this.navigating || !!this.inertia || this.isWriting || !!this.pendingShape ||
+      this.objects.busy || this.objects.isEditingText || !!this.objects.selected || this.lasso.busy ||
+      !!this.lasso.selection || this.convertFlow.busy || !!this.root.querySelector('.hn-ai-preview') ||
+      performance.now() - Math.max(this.lastInkAt, this.lastEditAt) < 1800;
+  }
+
+  followReadingPage(pageId: string): ReadingPosition | null {
+    if (this.boardMode || this.readingBusy) return null;
+    // The page may be arriving in a separate sync. Never jump to a different page at its old index.
+    const page = this.rects.find(r => r.page.id === pageId);
+    if (!page) return null;
+    if (this.currentPageIndex() !== page.index) this.showPage(page, false);
+    return this.readingPosition(page);
+  }
+
   gotoPage(index: number): void {
     if (this.boardMode) return;
     const r = this.rects[Math.max(0, Math.min(this.rects.length - 1, index))];
-    if (!r) return;
-    this.setCamera({ ...this.cam, y: r.y - 12 / this.cam.zoom });
+    if (r) this.showPage(r, true);
+  }
+
+  private showPage(r: PageRect, recordMove: boolean): void {
+    const top = r.y - 12 / this.cam.zoom;
+    const centered = r.y + (r.h - this.viewH / this.cam.zoom) / 2;
+    this.setCamera({ ...this.cam, y: recordMove ? top : Math.min(top, centered) }, recordMove);
     this.requestScene(true);
     this.updateToolbar();
   }
@@ -1148,14 +1179,19 @@ export class HandNoteEditor {
     this.measureSnap(r);
     this.placeCanvases();
     if (first) {
-      const pos = this.host.loadPosition?.();
-      if (pos && pos.board === this.boardMode && Number.isFinite(pos.x) && Number.isFinite(pos.y) && Number.isFinite(pos.zoom) && pos.zoom > 0 && Number.isInteger(pos.pageIndex)) {
-        const page = this.rects.find(r => r.page.id === pos.pageId) ?? this.rects[Math.max(0, Math.min(this.rects.length - 1, pos.pageIndex))];
-        if (page) this.setCamera({ x: page.x + pos.x, y: page.y + pos.y, zoom: pos.zoom });
-        else this.fitWidth(0);
-      } else this.fitWidth(0);
+      const resume = this.host.loadPosition?.();
+      const shared = resume && 'target' in resume;
+      const pos = shared ? resume.local : resume;
+      const target = shared ? resume.target : pos;
+      const page = target && Number.isInteger(target.pageIndex) ?
+        this.rects.find(r => r.page.id === target.pageId) ?? this.rects[Math.max(0, Math.min(this.rects.length - 1, target.pageIndex))] : null;
+      const sameScreen = pos?.viewWidth && Math.abs(w - pos.viewWidth) < pos.viewWidth * 0.3;
+      if (page && pos && pos.board === this.boardMode && Number.isFinite(pos.x) && Number.isFinite(pos.y) &&
+          Number.isFinite(pos.zoom) && pos.zoom > 0 && (!shared || sameScreen)) {
+        this.setCamera({ x: page.x + pos.x, y: page.y + (shared ? -12 / pos.zoom : pos.y), zoom: pos.zoom });
+      } else this.fitWidth(page?.index ?? 0);
       this.positionReady = true;
-    } else this.setCamera(this.cam);
+    } else this.setCamera(this.cam, false);
     this.renderScene();
   }
 
@@ -1233,20 +1269,25 @@ export class HandNoteEditor {
     window.clearTimeout(this.positionTimer);
     this.positionTimer = 0;
     const page = this.rects[this.currentPageIndex()];
-    if (page && this.viewW > 0) this.host.savePosition?.({
-      pageId: page.page.id, pageIndex: page.index, board: this.boardMode,
-      x: this.cam.x - page.x, y: this.cam.y - page.y, zoom: this.cam.zoom,
-    });
+    if (page && this.viewW > 0) this.host.savePosition?.(this.readingPosition(page), this.movedAt);
   }
 
-  private setCamera(c: Camera): void {
+  private readingPosition(page: PageRect): ReadingPosition {
+    return {
+      pageId: page.page.id, pageIndex: page.index, board: this.boardMode, viewWidth: this.viewW,
+      x: this.cam.x - page.x, y: this.cam.y - page.y, zoom: this.cam.zoom,
+    };
+  }
+
+  private setCamera(c: Camera, recordMove = true): void {
     this.lastCamChangeAt = performance.now();
     const previous = this.cam;
     const prevZoom = previous.zoom;
     this.cam = this.boardMode ? constrainBoardCamera(c) : constrainCamera(c, { w: this.viewW, h: this.viewH }, this.bounds);
-    if (this.host.savePosition && this.positionReady && this.viewW && !this.positionTimer &&
+    if (recordMove && this.host.savePosition && this.positionReady && this.viewW &&
         (previous.x !== this.cam.x || previous.y !== this.cam.y || prevZoom !== this.cam.zoom)) {
-      this.positionTimer = window.setTimeout(() => this.flushPosition(), 300);
+      this.movedAt = Date.now();
+      if (!this.positionTimer) this.positionTimer = window.setTimeout(() => this.flushPosition(), 300);
     }
     if (this.boardMode && this.cam.zoom !== prevZoom && !this.zoomLabelRaf) {
       this.zoomLabelRaf = window.requestAnimationFrame(() => {
@@ -1589,6 +1630,7 @@ export class HandNoteEditor {
   }
 
   private afterOp(structural: boolean, dirty=true): void {
+    if (dirty) this.lastEditAt = performance.now();
     this.boardBoundsCache = null;
     if (structural) this.relayout();
     this.setCamera(this.cam);

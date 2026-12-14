@@ -43,6 +43,14 @@ shape. The shape toolbar also offers cuboids, cylinders, cones and square pyrami
 
 ![A handwritten lecture page in Obsidian: title, heading, two equations, Chinese and English lines and a vector sketch, with the pen toolbar open](assets/screenshots/desktop/01-handwriting.png)
 
+## Pick up on another device
+
+Turn on **Settings → HandNote → Reading → Sync reading progress across devices** on each device. Include the `HandNote Sync/` folder and its JSON files in your existing vault sync. If you sync manually, run sync on the device you just used, then on the one you want to read on.
+
+For example, turn to page 4 on your computer and give it a couple of seconds to save the page number. Once the progress file arrives on your tablet, the same open notebook follows you to page 4. HandNote waits until you finish writing, erasing, editing or scrolling. If a selection is active, clear it to resume.
+
+This option is off by default. It works with paged notebooks, including annotated PDFs. The most recent page turn wins, so keep device clocks in sync. Zoom, position within a page and whiteboard views stay local. Reading progress is stored separately from the notebook. [What gets shared](PRIVACY.md#optional-reading-progress).
+
 ## Annotate PDF, Word, PowerPoint and Excel
 
 **Import document…** (command palette or the editor menu), or right-click a file in the file list

@@ -1,5 +1,11 @@
 /** Language preference, document exports and maintenance actions. */
 export const ZH13: Record<string, string> = {
+  reading: '阅读',
+  rememberReading: '记住上次阅读位置',
+  rememberReadingDesc: '在这台设备上恢复手记的页码、页内位置和缩放，以及无限白板的视图。',
+  syncReading: '跨设备同步阅读进度',
+  syncReadingDesc: '请在两端开启，并同步库内 HandNote Sync 文件夹的 JSON 文件。仅共享手记和页面标识、页码与时间。收到较新进度后，打开的手记会在空闲时自动翻页。缩放和白板视图留在本机。',
+  readingSyncFailed: '阅读进度未能完整保存。请检查本机可用空间或 HandNote Sync 文件夹的写入权限。',
   "exportScopeDesc": "选择当前页、整本笔记或自定义页面。多页 PNG / SVG 按页打包为 ZIP，PDF 为多页文件。",
   exportPersonalize: '自定义页码…',
   exportCopyPng: '复制为 PNG',
@@ -96,6 +102,12 @@ export const ZH13: Record<string, string> = {
 };
 
 export const EN13: Record<string, string> = {
+  reading: 'Reading',
+  rememberReading: 'Remember reading position',
+  rememberReadingDesc: 'Restore the page, offset, zoom and whiteboard view on this device.',
+  syncReading: 'Sync reading progress across devices',
+  syncReadingDesc: 'Enable on both devices and sync the JSON files in the HandNote Sync folder. Only note and page IDs, page numbers and times are shared. Open notebooks follow newer pages when idle. Zoom and whiteboard views stay local.',
+  readingSyncFailed: 'Could not fully save reading progress. Check device storage and permissions for the HandNote Sync folder.',
   "exportScopeDesc": "Choose the current page, entire notebook or custom pages. Save multiple pages as a ZIP of PNG or SVG files or a single PDF.",
   exportPersonalize: 'Custom pages…',
   exportCopyPng: 'Copy as PNG',
