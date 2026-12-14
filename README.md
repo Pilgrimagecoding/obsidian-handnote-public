@@ -160,8 +160,10 @@ release notes, and releases carry GitHub build-provenance attestations.
 ## Optional AI integration
 
 1. In **Settings → HandNote → AI integration**, choose a dedicated, fully synced folder and client. Start read-only. For the separate server use Node.js 22.13+ (22 LTS or 24+), npm 10+ and sandboxed Chrome or Chromium.
-2. Copy the client configuration. Run a terminal command yourself or merge the JSON entry into your client, then restart it and ask it to list notes. Your client can download `handnote-mcp@0.3.0` via npx. The plugin never installs or updates dependencies, launches an agent or opens a listening port. External AI services may receive requested images, text and metadata and may charge fees.
+2. For first setup or changes, copy the client configuration. Run a terminal command yourself or merge the JSON entry into your client, then restart it and ask it to list notes. Your client can download `handnote-mcp@0.3.0` via npx. The plugin never installs or updates dependencies, launches an agent or opens a listening port. External AI services may receive requested images, text and metadata and may charge fees.
 3. To create and append, explicitly grant `--write`. For controlled edits grant `--write --edit`. To work on a saved note open in a single desktop view, also **enable collaboration on this computer**. This switch is off by default. It cannot grant write access.
+
+**Test connection** works on first setup and every later check. On desktop, this button starts a fresh read-only stdio probe with your local Node.js and the pinned MCP entry in your npm cache. It can query the npm cache location offline and, for Codex, check the registered HandNote command and permissions. It checks the handshake, tools and folder access without opening notes, granting permissions or installing software. Use trusted local tools and caches. If the package is missing, expand **First setup or change connection**, configure your client and let it load MCP before testing again. Other clients can optionally verify a reply from a live session.
 
 <img src="assets/screenshots/desktop/10-ai-integration.png" width="520" alt="AI integration with read-only access and optional open-note collaboration enabled">
 

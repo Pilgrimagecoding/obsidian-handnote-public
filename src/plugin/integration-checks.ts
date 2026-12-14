@@ -1,4 +1,14 @@
-import { hasControlChar } from './terminal-check';
+export function hasControlChar(s:string) {
+  for(const c of s) if(c.charCodeAt(0)<32) return true;
+  return false;
+}
+
+// A bare -- is consumed by PowerShell when an npm-installed CLI resolves to
+// its .ps1 shim. Pass it as a literal so -y belongs to npx, including on PS 5.1.
+export function registrationPrefix(win: boolean, codex: boolean) {
+  const client = codex ? 'codex mcp add handnote' : 'claude mcp add --transport stdio --scope user handnote';
+  return client + (win ? " '--' " : " -- ");
+}
 
 // Desktop only. Never run the command preview or inspect a client's private config.
 type Stat = { isDirectory(): boolean; isFile(): boolean; isSymbolicLink(): boolean; size: number; mtimeMs: number; nlink: number };

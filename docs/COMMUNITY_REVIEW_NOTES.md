@@ -66,10 +66,13 @@ PRIVACY.md.
 
 ## Mobile
 
-No Node.js or Electron APIs in `main.js` (checked by `check-release.mjs`); no regular-expression
-lookbehind (older iOS); WebAssembly, Web Workers, IndexedDB and `DecompressionStream` are feature-
-checked at runtime. Automated tests run in Chromium, WebKit and Obsidian desktop (Linux); the
-betas have been used on an iPad (Apple Pencil) and on Windows.
+Desktop-only file and process APIs are gated at runtime. In 0.13.1 the desktop
+**Test connection** button uses a guarded `require('child_process').spawn` to query
+the npm cache offline, launch the pinned local MCP entry read-only and, for Codex,
+check registration. No shell, package installation, automatic registration or network
+listener. The release check restricts that runtime import to the desktop integration
+panel. This new process call still needs official review. Mobile does not load it.
+See the README and PRIVACY.md for the local files and permissions used.
 
 ## Files and data safety
 

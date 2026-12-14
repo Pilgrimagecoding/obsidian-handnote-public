@@ -18,7 +18,7 @@ export const pluginConfig = {
   target: 'es2020',
   outfile: 'main.js',
   // Provided by the Obsidian app at runtime; everything else must be bundled.
-  external: ['obsidian', 'electron', '@electron/remote', 'fs', 'os', '@codemirror/*', '@lezer/*'],
+  external: ['obsidian', 'electron', '@electron/remote', 'fs', 'os', 'child_process', '@codemirror/*', '@lezer/*'],
   banner: { js: banner },
   logLevel: 'info',
   treeShaking: true,

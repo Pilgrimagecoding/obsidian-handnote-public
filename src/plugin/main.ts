@@ -689,6 +689,11 @@ class NameModal extends Modal {
 }
 
 class HandNoteSettingTab extends PluginSettingTab {
+  private cancelProbe?: () => void;
+  hide(): void {
+    this.cancelProbe?.();
+    this.cancelProbe = undefined;
+  }
   constructor(
     app: App,
     private readonly plugin: HandNotePlugin,
@@ -736,7 +741,8 @@ class HandNoteSettingTab extends PluginSettingTab {
           this.display();
         }));
 
-    integrationSettings(containerEl, this.app, p);
+    this.hide();
+    this.cancelProbe = integrationSettings(containerEl, this.app, p);
     section('set.notes');
     new Setting(containerEl)
       .setName(t('set.folder'))

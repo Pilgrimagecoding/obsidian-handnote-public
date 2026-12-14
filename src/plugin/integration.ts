@@ -1,15 +1,15 @@
 import { FileSystemAdapter, Notice, Platform, setIcon, type App } from 'obsidian';
 import type HandNotePlugin from './main';
 import { currentLanguage } from '../ui/i18n';
-import { hasControlChar, readCheck, registrationPrefix, setupCheck, type CheckFS } from './terminal-check';
-import { desktopSystem, inspectEnvironment, runtimeReport, verifyListing, type ProbeFS } from './integration-checks';
+import { probeConnection, mcpVersion as version, type CheckFS, type Spawn } from './mcp-check';
+import { hasControlChar, registrationPrefix, desktopSystem, inspectEnvironment, runtimeReport, verifyListing, type ProbeFS } from './integration-checks';
 
-declare const require: (name: 'fs') => { promises: ProbeFS & CheckFS };
-const version = '0.3.0';
+declare function require(name:'fs'):{promises:CheckFS};
+declare function require(name:'child_process'):{spawn:Spawn};
 const pkg = 'handnote-mcp@' + version;
 const tr = (zh: string, en: string) => currentLanguage() === 'zh' ? zh : en;
 
-// Only build instructions. The user chooses where to run them.
+// The user registers the client. The probe never executes this preview.
 function launchArgs(win: boolean, vault: string, mode: string) {
   if (!(win ? /^(?:[A-Za-z]:[\\/]|\\\\[^\\]+\\[^\\]+)/ : /^\//).test(vault) ||
       hasControlChar(vault) || vault.length > 4096) return;
@@ -69,7 +69,7 @@ export function integrationSettings(parent: HTMLElement, app: App, plugin: HandN
   const win = system === 'Windows';
   const terminal = win ? 'PowerShell' : system === 'macOS' ? tr('终端（zsh）','Terminal (zsh)') : tr('终端（bash）','Terminal (bash)');
   const env = (window as typeof window & {process?:{env:Record<string,string>}}).process?.env ?? {};
-  const temp = win ? env.TEMP : env.TMPDIR || '/tmp';
+  const appVault = app.vault.adapter.getBasePath();
   const fs = () => require('fs').promises;
   const step = (n: number, label: string) => {
     const h = el.createEl('h4');
@@ -80,7 +80,7 @@ export function integrationSettings(parent: HTMLElement, app: App, plugin: HandN
   step(1, tr('检查本机环境','Check this computer'));
   el.createEl('p',{cls:'hn-ai-requires',text:tr(`已识别 ${system} · ${terminal}`,`Detected ${system} · ${terminal}`)});
   const path = el.createEl('label', {text:tr('允许 AI 访问的知识库或文件夹','Vault or folder the AI may access')}).createEl('input', {type:'text'});
-  path.value = app.vault.adapter.getBasePath();
+  path.value = appVault;
   el.createEl('p',{cls:'hn-ai-requires',text:tr('需要 Node.js 22.13+、npm 10+ 和 Chrome 或 Chromium。','Requires Node.js 22.13+, npm 10+ and Chrome or Chromium.')});
   const row = el.createDiv({cls:'hn-ai-actions'});
   const detect = row.createEl('button', {text:tr('检测环境','Check environment'),type:'button'});
@@ -152,7 +152,7 @@ export function integrationSettings(parent: HTMLElement, app: App, plugin: HandN
     }
   };
 
-  step(2, tr('配置 AI 客户端','Set up your AI client'));
+  step(2, tr('连接 AI 客户端','Connect your AI client'));
   function options(name:string, label:string, choices:Record<string,string>, initial=Object.keys(choices)[0]) {
     const group = el.createEl('fieldset', {cls:'hn-ai-' + name});
     group.createEl('legend', {text:label});
@@ -167,7 +167,7 @@ export function integrationSettings(parent: HTMLElement, app: App, plugin: HandN
   }
   const clients: Record<string,string> = {codex:'Codex',code:'Claude Code',desktop:'Claude Desktop',json:tr('通用 MCP 客户端','Other MCP client')};
   const client = options('client',tr('AI 客户端','AI client'),clients);
-  const access = options('access',tr('访问权限','Access'),{read:tr('只读','Read only'),write:tr('读取、创建及追加批注','Read, create and append'),edit:tr('读取与受控编辑','Read and edit selected objects')});
+  const access = options('access',tr('配置时授予的权限','Access for setup'),{read:tr('只读','Read only'),write:tr('读取、创建及追加批注','Read, create and append'),edit:tr('读取与受控编辑','Read and edit selected objects')});
   const accessInfo = el.createEl('p',{cls:'hn-ai-access-info'});
   const liveLabel = el.createEl('label',{cls:'hn-ai-live'});
   const live = liveLabel.createEl('input',{type:'checkbox'});
@@ -219,10 +219,11 @@ export function integrationSettings(parent: HTMLElement, app: App, plugin: HandN
     plugin.resetAppendGrants();
   };
   el.createEl('p',{text:tr('等待计入 25 秒有效期。修改或删除已有对象、追加 Markdown 批注均需单独确认。','Waiting counts toward the 25-second deadline. Updates, deletions and Markdown additions always require approval.')});
-  const setup = el.createDiv({cls:'hn-ai-instructions'});
-  step(3, tr('测试连接','Test connection'));
-  const test = el.createDiv();
+  const connectionPanel = el.createDiv({cls:'hn-ai-instructions'});
+  let running:AbortController | undefined;
   const update = () => {
+    running?.abort();
+    connectionPanel.empty();
     const selected = client(), mode = access(), config = launchArgs(win,path.value,mode);
     const value = connection(win,selected,path.value,mode);
     accessInfo.classList.toggle('is-warning',mode !== 'read');
@@ -230,16 +231,45 @@ export function integrationSettings(parent: HTMLElement, app: App, plugin: HandN
       (mode === 'edit' ? tr('允许修改或删除指定对象。','Allows changing or removing selected objects. ') :
         tr('允许创建手记、追加页面和批注。','Allows creating notes and appending pages and annotations. ')) +
         tr('请先完成同步。使用旧版插件时，请先保存并关闭手记。','Finish syncing first. Save and close notes in older plugin versions.'));
-    setup.empty();
-    test.empty();
-    if (!config || !value) { setup.setText(invalid); return; }
+    if (!config || !value) { connectionPanel.setText(invalid); return; }
     const name = selected === 'json' ? tr('AI 客户端','your AI client') : clients[selected];
     const cli = selected === 'codex' || selected === 'code';
-    if (cli && temp && (win ? /^[a-z]:[\\/]/i : /^\//).test(temp) && !hasControlChar(temp)) {
-      if (config.args.includes('--vault64')) setup.createEl('p',{text:tr('路径包含特殊字符，命令中已用 --vault64 编码。','The command uses --vault64 for special characters in the path.')});
-      terminalSetup(setup,test,config.args,selected==='codex',name,temp,terminal,fs);
-      return;
-    }
+    const root = path.value;
+    const label = tr('测试连接','Test connection');
+    const button = connectionPanel.createEl('button',{type:'button',cls:'mod-cta',text:label});
+    const status = connectionPanel.createDiv({attr:{role:'status','aria-live':'polite'}});
+    connectionPanel.createEl('p',{text:tr(
+      '每次点击都用已下载的 MCP 进行一次只读连接，核对工具和目录访问。不读取笔记正文、不安装软件、不修改权限。',
+      'Each click starts a fresh read-only check of the installed MCP, tools and folder access. No note contents, installation or permission changes.') +
+      (selected === 'codex' ? tr('同时核对 Codex 注册信息。',' Also checks the Codex registration.') : '')});
+    const setup = connectionPanel.createEl('details',{cls:'hn-ai-more'});
+    setup.createEl('summary',{text:tr('首次配置或更改连接','First setup or change connection')});
+    button.onclick = async () => {
+      if (button.disabled || !Platform.isDesktopApp || !(app.vault.adapter instanceof FileSystemAdapter)) return;
+      const controller = running = new AbortController();
+      button.disabled = true;
+      button.setText(tr('正在连接…','Connecting…'));
+      status.empty();
+      status.className = '';
+      try {
+        const outcome = await probeConnection(fs(),require('child_process').spawn,env,system,appVault,root,
+          selected === 'codex' ? config.args : undefined,controller.signal);
+        if (controller.signal.aborted) return;
+        const ok = ['ok','read','write','edit'].includes(outcome);
+        const mismatch = ok && outcome !== 'ok' && outcome !== mode;
+        if (['config','missing','client'].includes(outcome)) setup.open = true;
+        status.className = 'hn-ai-result ' + (ok ? 'is-found' : 'is-check');
+        status.setText(new Date().toLocaleTimeString() + ' · ' + checkMessage(outcome) +
+          (mismatch ? tr('上方选择仅用于生成新配置，未更改现有权限。',' The selection above applies only to new configurations. Existing permissions are unchanged.') : ''));
+      } catch {
+        status.className = 'hn-ai-result is-check';
+        status.setText(checkMessage('start'));
+      } finally {
+        button.disabled = false;
+        button.setText(label);
+        if (running === controller) running = undefined;
+      }
+    };
     const merge = tr('已有配置时，只把 handnote 这一项合并到 mcpServers 内，保留其他服务。','If configured, merge only handnote into mcpServers. Keep other servers.');
     const restart = tr(`保存后完全退出并重新打开 ${name}，新建对话。`,`Save, quit and reopen ${name}, then start a new chat.`);
     setup.createEl('strong',{text:cli ? tr(`在 ${terminal} 运行`,`Run in ${terminal}`) :
@@ -247,9 +277,7 @@ export function integrationSettings(parent: HTMLElement, app: App, plugin: HandN
     if (cli) {
       instructions(setup,[
         tr(`复制下方命令，打开 ${terminal}，粘贴后按回车。`,`Copy the command below, open ${terminal}, paste and press Enter.`),
-        selected === 'codex' ? tr('运行 codex mcp get handnote，确认已登记 handnote。','Run codex mcp get handnote to verify registration.') :
-          tr('运行 claude mcp get handnote 查看服务状态。','Run claude mcp get handnote to check the server status.'),
-        tr(`重新打开 ${name}，新建对话测试连接。`,`Reopen ${name} and use a new chat for step 3.`),
+        tr(`重启 ${name}，让客户端首次加载 MCP。之后随时点上方「测试连接」。`,`Restart ${name} to load MCP for the first time. Then use Test connection whenever you like.`),
       ]);
     } else if (selected === 'desktop') {
       instructions(setup,[tr('打开设置 → 开发者 → 编辑配置，找到 claude_desktop_config.json。','Open Settings → Developer → Edit Config to edit claude_desktop_config.json.'),
@@ -271,7 +299,14 @@ export function integrationSettings(parent: HTMLElement, app: App, plugin: HandN
     block.createEl('pre',{text:value});
     copyButton(block,cli ? tr('复制连接命令','Copy command') : tr('复制 JSON 配置','Copy JSON configuration'), value,true);
     setup.createEl('p',{text:tr('更改路径或权限后需重新配置客户端。首次连接可能联网下载，云端 AI 可能接收文字和图像。','Reconfigure the client after changing access or path. First use may download the package. Cloud AI may receive text and images.')});
-    renderTest(test,name,path.value,fs,selected === 'codex');
+    if (selected !== 'codex') {
+      const verify = connectionPanel.createEl('details',{cls:'hn-ai-more'});
+      verify.createEl('summary',{text:tr('可选 · 核对客户端回复','Optional · Verify the client response')});
+      renderTest(verify,name,root,fs);
+    } else {
+      setup.createEl('p',{text:tr('首次下载超时，可在 Codex 的 config.toml 中为 [mcp_servers.handnote] 设置 startup_timeout_sec = 90 后重启。',
+        'If the first download times out, set startup_timeout_sec = 90 under [mcp_servers.handnote] in config.toml and restart Codex.')});
+    }
   };
   path.addEventListener('input', () => { plugin.resetAppendGrants(); updatePath(); update(); });
   el.addEventListener('change', e => {
@@ -287,76 +322,37 @@ export function integrationSettings(parent: HTMLElement, app: App, plugin: HandN
   });
   updatePath();
   update();
+  return () => running?.abort();
 }
 
-// The terminal runs the probe on the user's computer. The button checks that run,
-// not an unrelated copy of the server or an existing AI conversation.
-function terminalSetup(setup: HTMLElement, test: HTMLElement, args: string[], codex: boolean, name: string, temp: string, terminal: string, fs: () => CheckFS) {
-  const id = crypto.randomUUID();
-  const command = setupCheck(temp,id,args,version,codex);
-  instructions(setup,[
-    tr(`保持本页打开。复制下方命令，粘贴到 ${terminal} 并按回车。`,`Keep this page open. Copy the command and run it in ${terminal}.`),
-    tr('等终端运行完，直接点击下方「测试连接」。','When the terminal finishes, click Test connection below.'),
-    tr(`测试通过后，重启 ${name} 开始使用。`,`After a successful check, restart ${name}.`),
-  ]);
-  copyButton(setup,tr('复制配置和检测命令','Copy setup and check command'),command,true);
-  const show = setup.createEl('details',{cls:'hn-ai-more'});
-  show.createEl('summary',{text:tr('查看完整命令','Review the full command')});
-  show.createEl('pre',{text:command});
-  setup.createEl('p',{text:tr('命令会注册服务并立即做一次只读测试。首次运行可能下载组件，云端 AI 可能收到文字和图像。',
-    'This command registers the server and runs a read-only test. First use may download the package. Cloud AI may receive text and images.')});
-  const status = test.createDiv({attr:{role:'status','aria-live':'polite'}});
-  const button = test.createEl('button',{type:'button',text:tr('测试连接','Test connection')});
-  const retry = test.createEl('details',{cls:'hn-ai-more'});
-  retry.createEl('summary',{text:tr('已配置过？仅重新检测','Already configured? Retest only')});
-  retry.createEl('p',{text:tr('在终端运行此命令，再点「测试连接」。不更改客户端配置。','Run this in the terminal, then click Test connection. Your client settings stay unchanged.')});
-  const only = setupCheck(temp,id,args,version,codex,false);
-  copyButton(retry,tr('复制仅检测命令','Copy check only'),only);
-  const preview = retry.createEl('details',{cls:'hn-ai-more'});
-  preview.createEl('summary',{text:tr('查看检测命令','Review check command')});
-  preview.createEl('pre',{text:only});
-  const messages = {
-    register:tr('注册失败。确认终端中可以运行客户端命令。','Registration failed. Check the client CLI in the terminal.'),
-    config:tr('Codex 配置与所选路径或权限不符。请重新运行上方配置命令。','Codex settings do not match the selected path or access. Rerun setup.'),
-    start:tr('服务未启动。请检查 npx、下载网络和知识库路径。','Startup failed. Check npx, network access and the folder.'),
-    handshake:tr('服务握手失败。请检查终端报错和 MCP 版本。','Handshake failed. Check the terminal and MCP version.'),
-    tools:tr('服务返回的只读工具不完整。请核对 MCP 版本。','Unexpected read-only tool list. Check the MCP version.'),
-    list:tr('无法列出手记。请检查文件夹权限，或选择较小的目录。','Cannot list notes. Check permissions or choose a smaller folder.'),
-    ok:(codex ? tr('Codex 配置匹配。','Codex settings match. ') : tr('仅测试所选服务，未核对 Claude Code 配置。','Server only. Claude Code configuration was not verified. ')) +
-      tr('MCP 握手、六个只读工具和知识库列表检查通过。','MCP handshake, six read-only tools and vault listing passed.'),
-  };
-  let lastChecked = '';
-  button.onclick = async () => {
-    button.disabled = true;
-    status.className = 'hn-ai-result is-check';
-    status.empty();
-    try {
-      const {step, time, expired} = await readCheck(fs(),temp,id);
-      if (expired) {
-        status.setText(tr('结果已超过 10 分钟。请使用「仅重新检测」。','Result older than 10 minutes. Use Retest only.'));
-      } else {
-        status.classList.toggle('is-check',step !== 'ok');
-        status.classList.toggle('is-found',step === 'ok');
-        lastChecked = new Date(time).toLocaleTimeString();
-        status.setText(lastChecked + ' · ' + messages[step]);
-      }
-    } catch (error) {
-      if (lastChecked && (error as {code?:string})?.code === 'ENOENT') {
-        status.setText(tr(`${lastChecked} 的结果已核对。请用「仅重新检测」获取新结果。`,`Already checked at ${lastChecked}. Use Retest only for a new result.`));
-        return;
-      }
-      status.setText(tr('没有本次检测结果。请先运行本页命令，等终端结束后再点。已注册可用「仅重新检测」。',
-        'No result for this setup. Run the command on this page and wait for the terminal to finish. If registered, use Retest only.'));
-    } finally { button.disabled = false; }
-  };
-  test.createEl('p',{text:tr('核对 10 分钟内的终端实测结果。不会打开笔记正文、测试写入或检查正在进行的 AI 对话。',
-    'Checks the last terminal run within 10 minutes. No note content, writes or active AI conversations are tested.')});
+function checkMessage(result:Awaited<ReturnType<typeof probeConnection>>) {
+  return {
+    read:tr('连接正常。Codex 已注册，实际权限为只读。','Connected. Codex has read-only access.'),
+    write:tr('连接正常。Codex 已注册，实际权限为读取、创建及追加批注。','Connected. Codex has read, create and append access.'),
+    edit:tr('连接正常。Codex 已注册，实际权限为读取与受控编辑。','Connected. Codex has read and controlled edit access.'),
+    ok:tr('本机 MCP 连接正常，六个只读工具和目录访问通过。尚未核对客户端配置。','Local MCP, six read tools and folder access passed. Client configuration was not verified.'),
+    config:tr('本机 MCP 正常。请核对 Codex 是否启用 HandNote，以及版本、路径和参数。','Local MCP passed. Check the Codex registration, version, path and arguments.'),
+    client:tr('本机 MCP 正常。未找到 Codex 命令，无法核对注册信息。','Local MCP passed. Codex CLI not found, so registration was not verified.'),
+    node:tr('找不到 Node.js。请检查本机环境。','Node.js not found. Check your environment.'),
+    missing:tr('没有找到本机缓存的 MCP 0.3.0。首次配置后请重启客户端，让它下载组件，再点测试连接。','MCP 0.3.0 was not found in the local cache. Restart your configured client to download it, then test again.'),
+    unsafe:tr('本机程序路径或文件校验失败，已停止检测。','Local program path or file verification failed. Check stopped.'),
+    start:tr('无法启动本机检测。请检查 Node.js、npm 和 MCP 安装。','Cannot start the local check. Check Node.js, npm and the installed MCP.'),
+    handshake:tr('握手未完成，请检查 MCP 版本。','Handshake failed. Check the MCP version.'),
+    tools:tr('服务返回的只读工具与预期不符。','Unexpected read-only tools.'),
+    cancelled:tr('本次连接已取消。','Connection cancelled.'),
+    timeout:tr('检测超时。请检查本地文件状态后重试。','Check timed out. Check local file availability and retry.'),
+    denied:tr('读取目录被拒绝。请检查文件夹权限。','Access denied. Check folder permissions.'),
+    limit:tr('扫描超过 50,000 个目录项。请改用较小的目录。','More than 50,000 entries. Choose a smaller folder.'),
+    offline:tr('文件离线或不可用。请检查同步服务和本地文件状态。','File offline or unavailable. Check local sync and file status.'),
+    folder:tr('目录不可访问，请检查路径和读取权限。','Folder unavailable. Check the path and read permissions.'),
+    list:tr('未能验证手记列表，请检查目录后重试。','Could not verify the note list. Check the folder and retry.'),
+  }[result];
 }
 
-function renderTest(parent: HTMLElement, name: string, root: string, fs: () => ProbeFS, codex: boolean) {
+function renderTest(parent: HTMLElement, name: string, root: string, fs: () => ProbeFS) {
   parent.createEl('p',{text:tr(`用 ${name} 读取一条手记的文件名、修改时间和大小，核对是否连到了这个知识库。不会读取正文或测试写入。`,
     `Use ${name} to match a note’s path, timestamp and size to this folder. No note content or write test is needed.`)});
-  const start = parent.createEl('button',{text:tr('测试连接','Test connection'),type:'button'});
+  const start = parent.createEl('button',{text:tr('生成核对指令','Generate verification prompt'),type:'button'});
   const panel = parent.createDiv({cls:'hn-ai-test'});
   start.onclick = () => {
     panel.empty();
@@ -400,9 +396,4 @@ function renderTest(parent: HTMLElement, name: string, root: string, fs: () => P
   help.createEl('summary',{text:tr('找不到工具或连接超时？','Missing tools or connection timeout?')});
   help.createEl('p',{text:tr('确认客户端启用了 handnote 和本地 stdio，检查终端能否运行 npx，重启客户端后再试。',
     'Enable handnote and local stdio in the client. Check that npx runs in a terminal and restart the client.')});
-  if (codex) {
-    help.createEl('p',{text:tr('首次下载超时，可在 Codex 的 config.toml 中找到 [mcp_servers.handnote]，在其下添加或修改这一行，再重启 Codex。',
-      'If the first download times out, set this line under [mcp_servers.handnote] in Codex config.toml, then restart Codex.')});
-    help.createEl('pre',{text:'startup_timeout_sec = 90'});
-  }
 }

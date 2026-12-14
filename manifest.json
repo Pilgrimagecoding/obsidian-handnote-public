@@ -1,7 +1,7 @@
 {
   "id": "handnote",
   "name": "HandNote",
-  "version": "0.13.0",
+  "version": "0.13.1",
   "minAppVersion": "1.11.4",
   "description": "Write by hand, annotate PDF, Office and Markdown documents, and collaborate with AI on native notes through optional MCP tools.",
   "author": "Yanzhe Shao",

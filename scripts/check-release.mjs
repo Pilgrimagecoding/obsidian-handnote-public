@@ -64,10 +64,12 @@ const requires = [...new Set([...main.matchAll(/require\(["']([^"']+)["']\)/g)].
 // Obsidian provides these at runtime (they are external in the official sample plugin too):
 // "obsidian" always, and CodeMirror for editor extensions (Ink on Markdown, 0.12). Nothing else.
 // Optional desktop modules are called only behind native adapter / desktop capability guards.
-const PROVIDED = ['obsidian', '@codemirror/view', '@codemirror/state', 'fs', 'os', 'electron', '@electron/remote'];
+const PROVIDED = ['obsidian', '@codemirror/view', '@codemirror/state', 'fs', 'os', 'child_process', 'electron', '@electron/remote'];
 check(requires.includes('obsidian') && requires.every((r) => PROVIDED.includes(r)), `main.js requires only modules Obsidian provides (${PROVIDED.join(', ')}; found: ${requires.join(', ') || 'none'})`);
 check(!/\bimport\(/.test(main), 'main.js has no dynamic import()');
-check(!/process\.versions|__dirname|child_process/.test(main), 'main.js has no unguarded process/path globals or child processes');
+check(!/process\.versions|__dirname/.test(main), 'main.js has no unguarded process/path globals');
+check((main.match(/child_process/g) ?? []).length === 1 && main.includes('require("child_process").spawn'),
+  'only the desktop test button can request spawn, no other process imports');
 try {
   new vm.Script(main, { filename: 'main.js' });
   ok.push('main.js parses as JavaScript');
@@ -85,7 +87,12 @@ const ed = checkEdition(main, EDITION);
 check(!ed.problems.length, `${EDITION} edition: ${ed.problems.length ? ed.problems.join('; ') : EDITION === 'public' ? 'no private math model (weights, sources, hashes, inference code)' : 'private math model included, PRIVATE EDITION banner'}`);
 
 // Reproducibility: rebuild in memory with the shared config and compare byte-for-byte.
-const r = await esbuild.build({ ...pluginConfig, write: false, logLevel: 'silent' });
+const r = await esbuild.build({ ...pluginConfig, write: false, metafile: true, logLevel: 'silent' });
+const processUsers = Object.entries(r.metafile.inputs).filter(([,input]) =>
+  input.imports.some(i => i.path === 'child_process' || i.path === 'node:child_process'));
+check(processUsers.length === 1 && processUsers[0][0] === 'src/plugin/integration.ts' &&
+  processUsers[0][1].imports.some(i=>i.path === 'child_process' && i.kind === 'require-call'),
+  'the only process API dependency is a runtime require in the desktop integration panel');
 const rebuilt = r.outputFiles[0].text;
 check(rebuilt === main, 'main.js is byte-identical to a fresh build of the current sources');
 

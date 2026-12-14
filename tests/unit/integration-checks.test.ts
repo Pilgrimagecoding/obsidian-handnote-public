@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { setupCheck, readCheck } from '../../src/plugin/terminal-check';
+import { registrationPrefix } from '../../src/plugin/integration-checks';
 import { desktopSystem, inspectEnvironment, runtimeReport, verifyListing, type ProbeFS } from '../../src/plugin/integration-checks';
 
 const note = '课程/数学 01.handnote';
@@ -87,53 +87,8 @@ test('use the desktop OS, never guess Windows or Linux for an unknown platform',
   assert.match(linux.browser,/^\/opt\//);
 });
 
-const id = 'b1c56ee4-027c-42a9-9c98-ef668bbb9f96';
-test('terminal setup registers the selected access, but the probe only gets the four read arguments', () => {
-  const flags = ['-y','handnote-mcp@0.2.0','--vault','X:\\手记 Vault','--write','--edit'];
-  const ps = setupCheck('C:\\Temp',id,flags,'0.2.0',true);
-  assert.match(ps,/codex mcp add handnote '--' npx\.cmd @hnArgs/);
-  assert.match(ps,/codex mcp get handnote --json/);
-  assert.match(ps,/'--write', '--edit'/);
-  assert.match(ps,/\$readArgs = \$hnArgs\[0\.\.3\]/);
-  assert.match(ps,/npx\.cmd @readArgs/);
-  flags[3] = "/a'b $(touch BAD)!";
-  for (const folder of ['/tmp','/var/folders/my mac/T/']) {
-    const script = setupCheck(folder,id,flags,'0.2.0',true);
-    assert.match(script,/codex mcp add handnote -- npx "\$@"/);
-    assert.ok(script.includes("'/a'\"'\"'b $(touch BAD)!'"));
-    assert.ok(script.includes('npx "$1" "$2" "$3" "$4"'));
-    assert.doesNotMatch(script,/npx\.cmd|PowerShell/);
-    assert.match(setupCheck(folder,id,flags,'0.2.0',false),/claude mcp add --transport stdio --scope user handnote -- npx /);
-  }
-  for (const folder of ['X:\\Temp','/tmp']) {
-    for (const codex of [true,false]) {
-      const only = setupCheck(folder,id,flags,'0.2.0',codex,false);
-      assert.doesNotMatch(only,/mcp add/);
-      assert.equal(only.includes('codex mcp get'),codex);
-      assert.match(only,/"method":"tools\/call".+"name":"list_notes"/);
-      assert.doesNotMatch(only,/create_note|edit_note/);
-    }
-  }
-});
-
-test('terminal check consumes only a bounded, local result for the current settings', async () => {
-  const now = 1797216000000;
-  let deleted = '';
-  const report = {step:'ok',id,time:now};
-  const stub = (data:unknown, extra={}) => ({
-    async lstat(){return {...file(), size:96, ...extra};},
-    async readFile(){return JSON.stringify(data);},
-    async unlink(path:string){deleted = path;},
-  });
-  for (const invalid of [stub({...report,id:'other'}),stub({...report,step:'arbitrary'}),stub({...report,time:now+6000}),
-    stub(report,{isFile:()=>false}),stub(report,{nlink:2}),stub(report,{size:500})]) {
-    await assert.rejects(readCheck(invalid,'/tmp',id,now));
-  }
-  await assert.rejects(readCheck(stub(report),'/tmp','../not-a-report',now));
-  assert.equal(deleted,'');
-  assert.deepEqual(await readCheck(stub(report),'/tmp/',id,now),{step:'ok',time:now,expired:false});
-  assert.equal(deleted,'/tmp/handnote-check-'+id+'.json');
-  assert.equal((await readCheck(stub(report),'C:\\Temp',id,now+600001)).expired,true);
-  assert.equal(deleted,'C:\\Temp\\handnote-check-'+id+'.json');
-  assert.equal((await readCheck(stub({...report,step:'config'}),'/tmp',id,now)).step,'config');
+test('client registration uses a literal delimiter for PowerShell and no extra test script', () => {
+  assert.equal(registrationPrefix(true,true),"codex mcp add handnote '--' ");
+  assert.equal(registrationPrefix(false,true),'codex mcp add handnote -- ');
+  assert.equal(registrationPrefix(false,false),'claude mcp add --transport stdio --scope user handnote -- ');
 });

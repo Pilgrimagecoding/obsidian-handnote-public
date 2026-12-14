@@ -1,5 +1,10 @@
 # Changelog
 
+## HandNote 0.13.1 — MCP connection check
+
+- Use the same **Test connection** button for initial setup and every later check. Each click starts a fresh read-only probe of the cached MCP. Codex users can see their actual registered permissions.
+- Fixed early cancellation of `list_notes` and removed the temporary reports that caused expired results and file collisions. Existing registrations and permissions stay unchanged.
+
 ## HandNote 0.13.0 — AI-Native Handwriting for Obsidian
 
 **Write naturally. Think deeply. Create together.**
