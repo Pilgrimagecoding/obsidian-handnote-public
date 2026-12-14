@@ -19,6 +19,8 @@ await checkedBuild({
 });
 await checkedBuild({
   entryPoints: ['paint.ts'], outfile: 'dist/paint.js', bundle: true,
+  // Resolve the literal import to the pinned file served by the offline PDF route.
+  alias: { 'pdfjs-dist': '/pdf.min.mjs' }, external: ['/pdf.min.mjs'],
   format: 'iife', globalName: 'handnote', platform: 'browser', target: 'es2022',
 });
 // Only local, pinned fonts. The renderer is completely offline.

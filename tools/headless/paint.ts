@@ -66,8 +66,7 @@ export async function render({ page, assets, region, scale, width, height, backg
 
 async function underlay(pdf:NonNullable<Input['pdf']>,ctx:CanvasRenderingContext2D,page:Page,
   [x,y,w,h]:Region,scale:number) {
-  const url = '/pdf.min.mjs';
-  const lib:typeof import('pdfjs-dist') = await import(url);
+  const lib = await import('pdfjs-dist');
   lib.GlobalWorkerOptions.workerSrc='/pdf.worker.min.mjs';
   const range = new lib.PDFDataRangeTransport(pdf.size,new Uint8Array(0));
   let rejectRange!:(reason:Error)=>void;
