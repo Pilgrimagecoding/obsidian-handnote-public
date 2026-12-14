@@ -2,8 +2,9 @@
 // PointerEvents). Run with `npm run test:browser`. Screenshots go to test-output/.
 import { YONG, circle, loops, toSamples } from './handwriting.mjs';
 import { writeFile } from 'node:fs/promises';
+import { tests as exportTests } from './export.spec.mjs';
 
-export const tests = [];
+export const tests = [...exportTests];
 const t = (name, fn) => tests.push({ name, fn });
 
 /** Which edition the lab was built as: 'public' (default, no local math model) or 'private'. */

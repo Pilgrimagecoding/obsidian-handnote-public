@@ -232,8 +232,8 @@ export class HandNoteView extends FileView {
         if (!(f instanceof TFile)) return null;
         return new Blob([await this.app.vault.readBinary(f)], { type: imageMime(f.extension) });
       },
-      menuActions: documentMenuActions((action, all) => {
-        if (action === 'png' || action === 'svg' || action === 'pdf') this.plugin.exportDocument(this, action, all);
+      menuActions: documentMenuActions((action, scope) => {
+        if (action === 'png' || action === 'svg' || action === 'pdf') this.plugin.exportDocument(this, action, scope);
         else if (action === 'import') this.plugin.importer.open(this);
         else {
           const snap = this.editor?.perf.snapshot();

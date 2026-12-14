@@ -59,6 +59,8 @@ The editor also checks the local Node, npm, npx, and browser paths on request. T
 
 Notes, attachments and the plugin's caches are stored inside your vault or the app's browser
 storage. Import reads the document you select. Export can write a generated PDF, PNG or SVG to
-the local destination you choose through the save dialog or share sheet.
+the local destination you choose through the save dialog or share sheet. Choosing Copy in the export
+dialog writes a PNG of the selected pages to the system clipboard. This action does not read the
+clipboard or save an export file. Your operating system may share the clipboard across devices.
 
 Questions: open an issue (see `SECURITY.md` for anything security-related).

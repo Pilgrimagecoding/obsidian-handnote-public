@@ -91,7 +91,7 @@ and backups protect unsaved strokes; damaged or newer-format files open read-onl
 | Network request calls | model / font downloads after the user's click, MyScript and AI providers with the user's own keys (see "Network use") | disclosed in README / PRIVACY |
 | `fetch` (4) | MyScript (abortable, falls back to `requestUrl`) and local `data:` URLs | kept |
 | `localStorage` | the only read was the app language; **0.8.1 uses `getLanguage()`**; other matches are UI string keys such as `localStorageBlocked` | fixed |
-| Clipboard access | copy LaTeX / Markdown / text / images and the self-test report on the user's request | by design |
+| Clipboard access | copy LaTeX / Markdown / text / images, selected notebook pages as PNG, or the self-test report on the user's request | by design |
 | main.js > 5 MB | built-in runtime (≈ 4.2 MB); Obsidian Sync Standard does not sync files over 5 MB — stated in README / FAQ | documented |
 | `!important`, `document.createElement`, `setTimeout` without `window.`, deprecated `setWarning` / `setDynamicTooltip`, `confirm()` | style / API warnings; `setDestructive` and the settings API are newer than `minAppVersion` 1.11.4 | to be reduced in later versions |
 | Release had an extra file / no attestations | `SHA256SUMS.txt` | **0.8.1:** checksums in the release notes, provenance attestations |

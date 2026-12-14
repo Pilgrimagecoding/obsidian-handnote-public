@@ -1,5 +1,11 @@
 # Changelog
 
+## HandNote 0.13.2 — Custom page exports and clipboard copying
+
+- Select individual pages or ranges for PNG, SVG and PDF export. Overlapping ranges preserve notebook order without duplicates.
+- Copy selected pages as one PNG without saving a file. Clipboard access is requested on click and a denied copy can be retried.
+- Thanks to [Alejandro Rodríguez Santos](https://github.com/Pilgrimagecoding/obsidian-handnote-public/pull/5) for contributing the export and clipboard features.
+
 ## HandNote 0.13.1 — MCP connection check
 
 - Use the same **Test connection** button for initial setup and every later check. Each click starts a fresh read-only probe of the cached MCP. Codex users can see their actual registered permissions.

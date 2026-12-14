@@ -3173,3 +3173,25 @@ textarea.hn-input {
 .hn-ai-setup .hn-ai-more > summary { cursor: pointer; color: var(--text-accent); font-size: var(--font-ui-small); }
 .hn-ai-more textarea { margin-top: 6px; width: 100%; resize: vertical; font-size: var(--font-ui-small); }
 .hn-ai-more label, .hn-ai-test > label { display: block; margin-top: 12px; }
+
+/* Allow the three destinations to wrap on a narrow phone or in Split View. */
+.hn-document-export .setting-item-control {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.hn-document-export .setting-item-control > input[type=text] {
+  flex: 1 1 12em;
+  min-width: 0;
+}
+.hn-document-export p[role=status] {
+  overflow-wrap: anywhere;
+}
+.hn-document-export input[aria-invalid=true] {
+  border-color: var(--text-error);
+}
+@media (max-width: 520px) {
+  .hn-document-export .setting-item-control > button {
+    flex: 1 1 auto;
+    min-height: 42px;
+  }
+}

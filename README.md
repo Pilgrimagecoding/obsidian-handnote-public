@@ -63,6 +63,17 @@ compatible. Macros never run and nothing is uploaded. Unsupported document conte
 
 ![A PowerPoint slide about eigenvalues imported into HandNote, with a highlighted bullet, a circled formula box and handwritten margin notes "exam!", "key idea" and "see page 2"](assets/screenshots/desktop/07-import-annotate.png)
 
+## Export selected pages
+
+In a notebook, open **More → Export as PNG / SVG / PDF → Custom pages…**.
+Enter `1-3, 5, 8-` for pages 1–3, page 5 and everything from page 8 onward.
+Use `-3` for the first three pages. HandNote counts each page once and preserves notebook order.
+A multi-page export produces a single PDF or a ZIP of PNG or SVG files with the original page numbers.
+
+Choose **Copy as PNG** directly in the page picker or **Copy to clipboard** after preparing an export.
+Even for PDF or SVG, the clipboard receives one PNG. Multiple pages stack vertically and may be
+scaled down to fit. If your device denies clipboard access, you can still save the file.
+
 ## Write on your Markdown notes
 
 New in 0.12.1: tap the HandNote pen icon at the top right of any Markdown note and write on it with the

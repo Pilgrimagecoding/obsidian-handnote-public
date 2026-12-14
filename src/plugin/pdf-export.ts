@@ -1,10 +1,13 @@
-import { Modal, Notice, Setting, normalizePath, Platform, type App, type TFile } from 'obsidian';
+import { Modal, Notice, Setting, normalizePath, Platform, type App, type ButtonComponent, type TFile } from 'obsidian';
 import type { HandNoteView } from './view';
 import { pagesToPdf, renderExportCanvas, prepareExportPage } from '../rendering/pdf-export';
 import { pageToSvg } from '../rendering/svg-export';
 import { GeometryCache } from '../document/geometry-cache';
 import { storedZip } from '../storage/zip-store';
 import { t } from '../ui/i18n';
+import { parsePageSelection, type ExportScope } from '../document/page-selection';
+import { pagesToClipboardPng } from '../rendering/clipboard-export';
+import { writePngToClipboard } from '../utils/clipboard';
 type SaveDialog = {showSaveDialog(options:{defaultPath:string;filters:{name:string;extensions:string[]}[]}):
   Promise<{canceled:boolean;filePath?:string}>};
 declare function require(name:'@electron/remote'):{dialog:SaveDialog};
@@ -14,25 +17,82 @@ declare function require(name:'fs'):{promises:{writeFile(path:string,data:Uint8A
 type Format = 'pdf' | 'png' | 'svg';
 let active = false;
 export function openPdfExport(app: App, view: HandNoteView): void { openDocumentExport(app, view, 'pdf'); }
-export function openDocumentExport(app: App, view: HandNoteView, format: Format, all?: boolean, index?: number): void {
+export function openDocumentExport(app: App, view: HandNoteView, format: Format, scope?: ExportScope, index?: number): void {
   if (active) { new Notice(t('exportPdfBusy')); return; }
-  if (view.file && view.editor) new DocumentExportModal(app, view, format, all, index).open();
+  if (view.file && view.editor) new DocumentExportModal(app, view, format, scope, index).open();
 }
 
 /** Export preparation is separate from the save click: iOS share needs fresh user activation. */
 export class DocumentExportModal extends Modal {
   private readonly controller = new AbortController();
   private output: File | null = null;
-  constructor(app: App, private view: HandNoteView | null, private format: Format, private all?: boolean, private index?: number,
+  private makeClipboardImage: ((signal: AbortSignal) => Promise<Blob>) | null = null;
+  private copying?: AbortController;
+  constructor(app: App, private view: HandNoteView | null, private format: Format, private exportScope?: ExportScope, private index?: number,
     private prepared?: { file: TFile; make(signal: AbortSignal, report: (n: number, total: number) => void): Promise<File> }) { super(app); }
   onOpen(): void {
+    this.contentEl.classList.add('hn-document-export');
     this.titleEl.setText(t(this.format === 'pdf' ? 'exportPdf' : this.format === 'png' ? 'exportPagePng' : 'exportPageSvg'));
     if (this.prepared) { void this.runPrepared(); return; }
+    if (this.exportScope === 'custom') { this.customSelection(); return; }
+    if (this.exportScope !== undefined) { void this.run(this.exportScope); return; }
     this.contentEl.createEl('p', { text: t('exportScopeDesc') });
-    if (this.all !== undefined) { void this.run(this.all); return; }
     const row = new Setting(this.contentEl);
     row.addButton(b => b.setButtonText(t('exportPdfCurrent')).onClick(() => void this.run(false)));
     row.addButton(b => b.setButtonText(t('exportPdfAll')).onClick(() => void this.run(true)));
+    row.addButton(b => b.setButtonText(t('exportPersonalize')).onClick(() => this.customSelection()));
+  }
+  private customSelection(): void {
+    this.contentEl.empty();
+    const count = this.view?.getDocument()?.pages.length ?? 0;
+    this.contentEl.createEl('p', { text: t('exportRangeHint').replace('{total}', String(count)) });
+    const field = new Setting(this.contentEl).setName(t('exportRange'));
+    const feedback = this.contentEl.createEl('p', { attr: { role: 'status', 'aria-live': 'polite' } });
+    let selection: number[] = [];
+    let start!: ButtonComponent, copy!: ButtonComponent, input!: HTMLInputElement;
+    this.contentEl.createEl('p', {text: t('exportClipboardHint')});
+    new Setting(this.contentEl).addButton(b => {
+      copy = b;
+      b.setButtonText(t('exportCopyPng')).setDisabled(true).onClick(async () => {
+        if (!selection.length || active) return;
+        input.readOnly = true;
+        start.setDisabled(true);
+        try { await this.run(selection, b); }
+        finally { input.readOnly = false; start.setDisabled(!selection.length); }
+      });
+    }).addButton(b => {
+      start = b;
+      b.setButtonText(t('exportPdfStart')).setCta().setDisabled(true).onClick(() => {
+        if (selection.length) void this.run(selection);
+      });
+    });
+    field.addText(tx => {
+      input = tx.inputEl;
+      tx.setPlaceholder('1-4, 6, 8-').onChange(value => {
+        if (!value.trim()) {
+          feedback.setText(''); selection = [];
+          tx.inputEl.removeAttribute('aria-invalid');
+        } else try {
+          selection = parsePageSelection(value, count);
+          feedback.setText(t('exportRangeCount').replace('{n}', String(selection.length)));
+          tx.inputEl.setAttribute('aria-invalid', 'false');
+        } catch {
+          selection = [];
+          feedback.setText(t('exportRangeInvalid').replace('{total}', String(count)));
+          tx.inputEl.setAttribute('aria-invalid', 'true');
+        }
+        start.setDisabled(!selection.length);
+        copy.setDisabled(!selection.length || !!this.copying);
+      });
+      tx.inputEl.setAttribute('aria-label', t('exportRange'));
+      tx.inputEl.addEventListener('keydown', e => {
+        if (e.key === 'Enter' && !e.isComposing && selection.length) {
+          e.preventDefault();
+          void this.run(selection);
+        }
+      });
+      tx.inputEl.focus();
+    });
   }
   private async runPrepared(): Promise<void> {
     if (active || !this.prepared) { new Notice(t('exportPdfBusy')); this.close(); return; }
@@ -42,28 +102,38 @@ export class DocumentExportModal extends Modal {
     try {
       this.output = await this.prepared.make(this.controller.signal, (n, total) => progress.setText(t('exportPdfProgress').replace('{n}', String(n)).replace('{total}', String(total))));
       this.controller.signal.throwIfAborted();
-      this.contentEl.empty();
-      this.contentEl.createEl('p', { text: t('exportReady').replace('{name}', this.output.name) });
-      this.contentEl.createEl('p', { text: t('mdExportDescription') });
-      const buttons = new Setting(this.contentEl);
-      buttons.addButton(b => b.setButtonText(t('exportLocal')).setCta().onClick(() => void this.saveLocal()));
-      buttons.addButton(b => b.setButtonText(t('exportVault')).onClick(() => this.vaultDestination()));
+      const output = this.output;
+      if (output.type === 'image/png') this.makeClipboardImage = () => Promise.resolve(output);
+      this.showReady(true);
     } catch (e) {
       this.output = null;
       if (!this.controller.signal.aborted) progress.setText(`${t('exportFailed')}: ${e instanceof Error ? e.message : String(e)}`);
     } finally { active = false; }
   }
-  private async run(all: boolean): Promise<void> {
+  private async run(scope: boolean | number[], copy?: ButtonComponent): Promise<void> {
     if (active) return;
     const view = this.view; if (!view) return;
     const file = view.file, editor = view.editor;
     if (!file || !editor) return;
     editor.commitPending(); const doc = view.getDocument(); if (!doc) return;
     const current = this.index ?? editor.currentPageIndex();
-    // Snapshot: edits made while the export yields must not change its page contents.
-    const pages = structuredClone(all ? doc.pages : [doc.pages[current]]);
-    if (pages.some(p => !p)) return;
-    const stem = `${file.basename}${all || editor.isBoard ? '' : ` p${current + 1}`}`;
+    const indices = Array.isArray(scope) ? scope : scope ? doc.pages.map((_, i) => i) : [current];
+    if (!indices.length || indices.some(i => !Number.isInteger(i) || i < 0 || i >= doc.pages.length)) {
+      new Notice(t('exportRangeInvalid').replace('{total}', String(doc.pages.length)));
+      return;
+    }
+    // The editor replaces committed strokes and items on edit. Copy their lists, not all
+    // the immutable samples and geometry of a dense notebook. Snapshot mutable paper too.
+    const pages = indices.map(i => {
+      const { strokes, items, ...metadata } = doc.pages[i];
+      return { ...structuredClone(metadata), strokes: strokes.slice(), items: items.slice() };
+    });
+    const pageNumbers = indices.map(i => i + 1);
+    const makePng = (signal: AbortSignal) => pagesToClipboardPng(pages, signal, pageNumbers);
+    // Copy directly from the range dialog without creating a PDF or ZIP first.
+    if (copy) return this.copyImage(copy, makePng);
+    const suffix = scope === true || editor.isBoard ? '' : pages.length === 1 ? ` p${indices[0] + 1}` : ' selected';
+    const stem = `${file.basename}${suffix}`;
     const signal = this.controller.signal;
     active = true; this.contentEl.empty();
     const progress = this.contentEl.createEl('p', { attr: { role: 'status', 'aria-live': 'polite' } });
@@ -71,7 +141,7 @@ export class DocumentExportModal extends Modal {
     try {
       let blob: Blob, extension = this.format as string;
       const report = (n: number, total: number) => progress.setText(t('exportPdfProgress').replace('{n}', String(Math.min(n, total))).replace('{total}', String(total)));
-      if (this.format === 'pdf') blob = new Blob([await pagesToPdf(pages, { signal, onProgress: report })], { type: 'application/pdf' });
+      if (this.format === 'pdf') blob = new Blob([await pagesToPdf(pages, { signal, onProgress: report, pageNumbers })], { type: 'application/pdf' });
       else {
         const files: { name: string; blob: Blob }[] = []; let bytes = 0;
         for (let i = 0; i < pages.length; i++) {
@@ -79,10 +149,10 @@ export class DocumentExportModal extends Modal {
           const page = pages[i];
           let image: Blob;
           if (this.format === 'svg' && !page.doc && !page.board?.frames.some(frame => frame.doc)) {
-            await prepareExportPage(page, signal, i + 1);
+            await prepareExportPage(page, signal, pageNumbers[i]);
             image = new Blob([pageToSvg(page, new GeometryCache())], { type: 'image/svg+xml' });
           } else {
-            const { canvas, box } = await renderExportCanvas(page, signal, this.format === 'svg', i + 1);
+            const { canvas, box } = await renderExportCanvas(page, signal, this.format === 'svg', pageNumbers[i]);
             try {
               if (this.format === 'png') image = await new Promise<Blob>((resolve, reject) => canvas.toBlob(b => b ? resolve(b) : reject(new Error(t('exportPngFailed'))), 'image/png'));
               else {
@@ -93,24 +163,56 @@ export class DocumentExportModal extends Modal {
           }
           bytes += image.size;
           if (bytes > 128 * 1024 * 1024) throw new Error(t('exportPdfTooLarge'));
-          files.push({ name: `${file.basename} p${String(all ? i + 1 : current + 1).padStart(4, '0')}.${this.format}`, blob: image });
+          files.push({ name: `${file.basename} p${String(pageNumbers[i]).padStart(4, '0')}.${this.format}`, blob: image });
         }
         signal.throwIfAborted();
-        if (all && pages.length > 1) { blob = await storedZip(files); extension = 'zip'; }
+        if (pages.length > 1) { blob = await storedZip(files); extension = 'zip'; }
         else blob = files[0].blob;
       }
       signal.throwIfAborted();
       this.output = new File([blob], `${stem}.${extension}`, { type: blob.type });
-      this.contentEl.empty();
-      this.contentEl.createEl('p', { text: t('exportReady').replace('{name}', this.output.name) });
-      const buttons = new Setting(this.contentEl);
-      buttons.addButton(b => b.setButtonText(t('exportLocal')).setCta().onClick(() => void this.saveLocal()));
-      buttons.addButton(b => b.setButtonText(t('exportVault')).onClick(() => this.vaultDestination()));
+      const output = this.output;
+      this.makeClipboardImage = output.type === 'image/png' ? () => Promise.resolve(output) : makePng;
+      this.showReady();
     } catch (e) {
       if (!signal.aborted) progress.setText(`${t('exportFailed')}: ${e instanceof Error ? e.message : String(e)}`);
     } finally { active = false; }
   }
+  private showReady(markdown = false): void {
+    if (!this.output) return;
+    this.contentEl.empty();
+    this.contentEl.createEl('p', { text: t('exportReady').replace('{name}', this.output.name) });
+    if (markdown) this.contentEl.createEl('p', { text: t('mdExportDescription') });
+    if (this.makeClipboardImage) this.contentEl.createEl('p', { text: t('exportClipboardHint') });
+    const buttons = new Setting(this.contentEl);
+    buttons.addButton(b => b.setButtonText(t('exportLocal')).setCta().onClick(() => void this.saveLocal()));
+    buttons.addButton(b => b.setButtonText(t('exportVault')).onClick(() => this.vaultDestination()));
+    const make = this.makeClipboardImage;
+    if (make) buttons.addButton(b => b.setButtonText(t('exportClipboard')).onClick(() => void this.copyImage(b, make)));
+  }
+  private async copyImage(button: ButtonComponent, make: (signal: AbortSignal) => Promise<Blob>): Promise<void> {
+    if (active) { new Notice(t('exportPdfBusy')); return; }
+    active = true;
+    const copy = this.copying = new AbortController();
+    button.setDisabled(true).setButtonText(t('exportCopying'));
+    try {
+      await writePngToClipboard(() => make(copy.signal));
+      if (!copy.signal.aborted) { new Notice(t('exportClipboardDone')); this.close(); }
+    } catch (e) {
+      if (!copy.signal.aborted) {
+        const reason = e instanceof Error && e.name === 'NotAllowedError' ? t('exportClipboardDenied') :
+          e instanceof Error ? e.message : String(e);
+        new Notice(`${t('exportClipboardFailed')}: ${reason}`, 8000);
+      }
+    } finally {
+      copy.abort(); // Stop remaining pages if permission was denied while rendering.
+      active = false;
+      this.copying = undefined;
+      button.setDisabled(false).setButtonText(t(this.output ? 'exportClipboard' : 'exportCopyPng'));
+    }
+  }
   private async saveLocal(): Promise<void> {
+    if (this.copying) return;
     const file = this.output; if (!file) return;
     try {
       // Native desktop dialog provides an arbitrary local destination even in Electron builds
@@ -141,7 +243,7 @@ export class DocumentExportModal extends Modal {
     }
   }
   private vaultDestination(): void {
-    if (!this.output) return;
+    if (!this.output || this.copying) return;
     const file = this.output;
     this.contentEl.empty();
     const source = this.view?.file ?? this.prepared?.file;
@@ -159,5 +261,5 @@ export class DocumentExportModal extends Modal {
       } catch (e) { new Notice(`${t('exportFailed')}: ${(e as Error).message}`, 8000); }
     })()));
   }
-  onClose(): void { this.controller.abort(); this.output = null; this.contentEl.empty(); }
+  onClose(): void { this.controller.abort(); this.copying?.abort(); this.output = null; this.makeClipboardImage = null; this.contentEl.empty(); }
 }

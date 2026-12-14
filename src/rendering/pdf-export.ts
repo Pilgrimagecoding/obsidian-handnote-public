@@ -125,6 +125,8 @@ export interface PdfExportOptions {
   onProgress?(page: number, total: number): void;
   /** Compressed image budget. The final PDF needs another contiguous allocation when saved. */
   maxBytes?: number;
+  /** Use original notebook page numbers in errors for a subset export. */
+  pageNumbers?: readonly number[];
 }
 
 /** Bound every canvas independently; do not allocate a canvas for the whole notebook. */
@@ -148,7 +150,8 @@ export async function pagesToPdf(pages: readonly Page[], options: PdfExportOptio
       check();
       options.onProgress?.(i + 1, pages.length);
       const page = pages[i];
-      const { canvas: rendered, box } = await renderExportCanvas(page, options.signal, false, i + 1, 'below');
+      const pageNumber = options.pageNumbers?.[i] ?? i + 1;
+      const { canvas: rendered, box } = await renderExportCanvas(page, options.signal, false, pageNumber, 'below');
       canvas = rendered;
       const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob(
         (b) => b ? resolve(b) : reject(new Error(t('exportPdfFailed'))), 'image/jpeg', 0.98));
@@ -175,7 +178,7 @@ export async function pagesToPdf(pages: readonly Page[], options: PdfExportOptio
       }
       canvas.width = canvas.height = 0;
       if (page.items?.some(it => it.type === 'text' || it.type === 'formula')) {
-        canvas = (await renderExportCanvas(page, options.signal, false, i + 1, 'above')).canvas;
+        canvas = (await renderExportCanvas(page, options.signal, false, pageNumber, 'above')).canvas;
         const top = await new Promise<Blob>((resolve, reject) => canvas.toBlob(b => b ? resolve(b) : reject(new Error(t('exportPdfFailed'))), 'image/png'));
         canvas.width = canvas.height = 0; check(); totalBytes += top.size;
         if (totalBytes > maxBytes) throw new Error(t('exportPdfTooLarge'));
@@ -208,46 +211,15 @@ export async function renderExportCanvas(page: Page, signal?: AbortSignal, backg
   const check = () => signal?.throwIfAborted();
   const canvas = document.createElement('canvas');
   try {
-    // A page-local cache can be released after each page instead of retaining every outline.
-    const geo = new GeometryCache();
-    const box = pageRenderBox(page, geo);
+    const box = pageRenderBox(page);
     const scale = pdfExportScale(box.w, box.h);
-    const missing = () => new Error(t('exportPdfMissing').replace('{n}', String(pageNumber)));
-    await prepareExportPage(page, signal, pageNumber);
     check();
     canvas.width = Math.max(1, Math.round(box.w * scale));
     canvas.height = Math.max(1, Math.round(box.h * scale));
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error(t('exportPdfFailed'));
     ctx.setTransform(scale, 0, 0, scale, -box.x * scale, -box.y * scale);
-    type DocPainter = (ctx: CanvasRenderingContext2D, page: Page, scale: number) => boolean;
-    const paper = async (p: Page, draw: (paint: DocPainter) => void) => {
-      check();
-      let background;
-      try { background = await renderDocForExport(p, scale, signal); }
-      catch { check(); throw missing(); }
-      try {
-        check();
-        draw((c, target) => {
-          if (!background) return false;
-          c.drawImage(background.image, 0, 0, target.width, target.height);
-          return true;
-        });
-      } finally { background?.release?.(); }
-    };
-    if (layer === 'above') { /* transparent text/formula overlay, no paper or imported source */ }
-    else if (page.board) {
-      paintBoardBackground(ctx, page.background, box.x, box.y, box.x + box.w, box.y + box.h, scale);
-      for (const frame of page.board.frames) {
-        await paper(framePage(frame), (paint) => paintFrame(ctx, frame, scale, 'rgba(0,0,0,0.12)', false, paint));
-      }
-    } else await paper(page, (paint) => paintPaper(ctx, page, scale, false, paint));
-    ctx.save();
-    ctx.beginPath(); ctx.rect(box.x, box.y, box.w, box.h); ctx.clip();
-    if (layer === 'above') paintItemsAbove(ctx, page);
-    else if (layer === 'below') paintItemsBelow(ctx, page);
-    else if (!backgroundOnly) paintPageContent(ctx, page, geo);
-    ctx.restore();
+    await paintExportPage(ctx, page, box, scale, signal, pageNumber, backgroundOnly, layer);
     // JPEG has no alpha; explicitly composite transparent board regions on white.
     if (layer !== 'above') {
       ctx.save(); ctx.resetTransform(); ctx.globalCompositeOperation = 'destination-over';
@@ -255,4 +227,43 @@ export async function renderExportCanvas(page: Page, signal?: AbortSignal, backg
     }
     return { canvas, box };
   } catch (e) { canvas.width = canvas.height = 0; throw e; }
+}
+
+/** Paint in page coordinates. Clipboard composites reuse this without a second page-sized canvas. */
+export async function paintExportPage(
+  ctx: CanvasRenderingContext2D, page: Page, box: ReturnType<typeof pageRenderBox>, scale: number,
+  signal: AbortSignal | undefined, pageNumber: number, backgroundOnly = false, layer: 'all' | 'below' | 'above' = 'all',
+) {
+  const check = () => signal?.throwIfAborted();
+  const missing = () => new Error(t('exportPdfMissing').replace('{n}', String(pageNumber)));
+  await prepareExportPage(page, signal, pageNumber);
+  check();
+  type DocPainter = (ctx: CanvasRenderingContext2D, page: Page, scale: number) => boolean;
+  const paper = async (p: Page, draw: (paint: DocPainter) => void) => {
+    check();
+    let background;
+    try { background = await renderDocForExport(p, scale, signal); }
+    catch { check(); throw missing(); }
+    try {
+      check();
+      draw((c, target) => {
+        if (!background) return false;
+        c.drawImage(background.image, 0, 0, target.width, target.height);
+        return true;
+      });
+    } finally { background?.release?.(); }
+  };
+  if (layer === 'above') { /* transparent text/formula overlay, no paper or imported source */ }
+  else if (page.board) {
+    paintBoardBackground(ctx, page.background, box.x, box.y, box.x + box.w, box.y + box.h, scale);
+    for (const frame of page.board.frames) {
+      await paper(framePage(frame), (paint) => paintFrame(ctx, frame, scale, 'rgba(0,0,0,0.12)', false, paint));
+    }
+  } else await paper(page, (paint) => paintPaper(ctx, page, scale, false, paint));
+  ctx.save();
+  ctx.beginPath(); ctx.rect(box.x, box.y, box.w, box.h); ctx.clip();
+  if (layer === 'above') paintItemsAbove(ctx, page);
+  else if (layer === 'below') paintItemsBelow(ctx, page);
+  else if (!backgroundOnly) paintPageContent(ctx, page, new GeometryCache());
+  ctx.restore();
 }
