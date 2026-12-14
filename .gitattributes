@@ -5,3 +5,6 @@
 *.json text eol=lf
 *.css text eol=lf
 *.md text eol=lf
+
+# Native byte-for-byte compatibility fixtures are stored with canonical LF.
+tests/fixtures/v0.1-sample.handnote text eol=lf

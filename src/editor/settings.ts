@@ -2,7 +2,7 @@ import { DEFAULT_PEN_PARAMS, EXPERIMENTAL_FOUNTAIN, HIGHLIGHTER_COLORS, INK_COLO
 import type { InputModeSetting } from '../input/input-mode';
 import type { InkTool, PenParams, Tool } from '../ink/types';
 import type { BackgroundKind, StrokeDash as DocDash } from '../document/model';
-import type { ArrowHead, ShapeKind, TextAlign, TextFont } from '../document/items';
+import { isTextFont, type ArrowHead, type ShapeKind, type TextAlign, type TextFont } from '../document/items';
 
 /** Line style choice in the UI ('solid' is stored as "no dash field"). */
 export type StrokeDash = 'solid' | DocDash;
@@ -269,9 +269,9 @@ export function sanitizeEditorSettings(raw: unknown): EditorSettings {
       head: sh.head === 'filled' ? 'filled' : 'open',
     },
     text: {
-      size: num(tx.size, d.text.size, 6, 96),
+      size: num(tx.size, d.text.size, 4, 96),
       color: typeof tx.color === 'string' && COLOR_RE.test(tx.color) ? tx.color : d.text.color,
-      font: tx.font === 'serif' || tx.font === 'mono' || tx.font === 'hand' ? tx.font : 'sans',
+      font: isTextFont(tx.font) ? tx.font : 'sans',
       bold: tx.bold === true,
       italic: tx.italic === true,
       align: tx.align === 'center' || tx.align === 'right' ? tx.align : 'left',

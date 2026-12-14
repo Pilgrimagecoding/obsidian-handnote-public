@@ -10,6 +10,7 @@
 //   1. node_modules/onnxruntime-web/dist/   (npm install -D -E onnxruntime-web@1.24.2)
 //   2. local-assets/ort/dist/              (scripts/fetch-local-assets.mjs)
 // HN_EMBED_ORT=0 writes a stub instead (the stable behaviour: runtime downloaded on request).
+import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
@@ -61,7 +62,7 @@ export function buildEmbeddedOrt({ write = true } = {}) {
   return { changed, info, bytes: out.length };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const r = buildEmbeddedOrt();
   console.log(`${r.info} (${(r.bytes / 1048576).toFixed(2)} MB source)${r.changed ? ' (updated)' : ''}`);
 }

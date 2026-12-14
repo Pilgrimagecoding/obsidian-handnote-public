@@ -1,0 +1,62 @@
+{
+  "name": "handnote-mcp",
+  "version": "0.3.0-rc.1",
+  "files": [
+    "KATEX-FONTS-LICENSE.txt",
+    "dist/cli.js",
+    "dist/server.js",
+    "dist/paint.js",
+    "dist/math.css",
+    "dist/KATEX-LICENSE.txt",
+    "dist/dependencies.tsv",
+    "dist/pdf"
+  ],
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13",
+    "npm": ">=10"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "prepack": "npm run build",
+    "check": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && node --test test.mjs documents.test.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "image-size": "2.3.0",
+    "katex": "0.19.1",
+    "playwright-core": "1.66.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "esbuild": "0.28.2",
+    "pdfjs-dist": "6.5.438",
+    "typescript": "6.0.3"
+  },
+  "description": "Read and render native HandNote pages, PDF layers and Markdown annotations through local stdio MCP. Optional guarded edits.",
+  "bin": {
+    "handnote-mcp": "dist/server.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Pilgrimagecoding/obsidian-handnote-public.git"
+  },
+  "homepage": "https://github.com/Pilgrimagecoding/obsidian-handnote-public#readme",
+  "bugs": {
+    "url": "https://github.com/Pilgrimagecoding/obsidian-handnote-public/issues"
+  },
+  "keywords": [
+    "handnote",
+    "obsidian",
+    "handwriting",
+    "mcp",
+    "stdio"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  }
+}

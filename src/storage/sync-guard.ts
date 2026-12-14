@@ -20,7 +20,7 @@ export class SaveRace extends Error {
   constructor() { super('Note changed while saving; retry to preserve both revisions'); }
 }
 
-export function decideSave(diskText: string | null, expected: { docId: string; revision: number }): SaveDecision {
+export function decideSave(diskText: string | null, expected: { docId: string; revision: number; text?: string | null }): SaveDecision {
   if (diskText === null) return { action: 'missing' };
   if (diskText.trim() === '') return { action: 'write' }; // brand-new empty file
   const h = peekHeader(diskText);
@@ -32,19 +32,25 @@ export function decideSave(diskText: string | null, expected: { docId: string; r
       reason: `file changed on disk (revision ${h.revision}, expected ${expected.revision}${h.device ? `, device ${h.device}` : ''})`,
     };
   }
+  if (expected.text !== undefined && expected.text !== diskText)
+    return { action: 'conflict', reason: 'same revision, different contents' };
   return { action: 'write' };
 }
 
 /** What to do when the file changes on disk while it is open. */
-export type ExternalChangeDecision = 'ignore-own-write' | 'reload' | 'keep-local-and-resolve-on-save';
+export type ExternalChangeDecision = 'ignore-own-write' | 'preserve-and-reload' | 'reload' | 'keep-local-and-resolve-on-save';
 
 export function decideExternalChange(
   diskText: string,
-  state: { lastWrittenRevision: number; docId: string; dirty: boolean },
+  state: { lastWrittenRevision: number; docId: string; dirty: boolean; text?: string | null },
 ): ExternalChangeDecision {
   const h = peekHeader(diskText);
-  if (h.id === state.docId && h.revision === state.lastWrittenRevision) return 'ignore-own-write';
-  return state.dirty ? 'keep-local-and-resolve-on-save' : 'reload';
+  if (h.id === state.docId && h.revision === state.lastWrittenRevision &&
+      (state.text === undefined || state.text === diskText)) return 'ignore-own-write';
+  if (state.dirty) return 'keep-local-and-resolve-on-save';
+  if (state.text && (h.id !== state.docId || (h.revision ?? -1) <= state.lastWrittenRevision))
+    return 'preserve-and-reload';
+  return 'reload';
 }
 
 function pad(n: number): string {

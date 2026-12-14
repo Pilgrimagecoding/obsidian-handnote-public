@@ -1,0 +1,11 @@
+*
+!package.json
+!package-lock.json
+!dist/
+dist/*
+!dist/*.js
+!dist/*.mjs
+!dist/*.css
+!dist/*.txt
+!dist/*.tsv
+!dist/pdf/

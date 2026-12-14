@@ -18,7 +18,7 @@ export const pluginConfig = {
   target: 'es2020',
   outfile: 'main.js',
   // Provided by the Obsidian app at runtime; everything else must be bundled.
-  external: ['obsidian', 'electron', '@electron/remote', 'fs', '@codemirror/*', '@lezer/*'],
+  external: ['obsidian', 'electron', '@electron/remote', 'fs', 'os', '@codemirror/*', '@lezer/*'],
   banner: { js: banner },
   logLevel: 'info',
   treeShaking: true,
@@ -32,7 +32,7 @@ export const pluginConfig = {
 
 export const labConfig = {
   entryPoints: ['experiments/ink-lab/main.ts'],
-  external: ['fs', 'electron', '@electron/remote'],
+  external: ['fs', 'os', 'electron', '@electron/remote'],
   bundle: true,
   ...edition,
   alias: { ...edition.alias, obsidian: './experiments/ink-lab/obsidian-stub.ts' },

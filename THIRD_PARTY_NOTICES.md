@@ -63,3 +63,7 @@ the worker program) is original and MIT-licensed with the rest of the plugin.
 Trademarks: MyScript is a trademark of MyScript SAS; Goodnotes of Goodnotes Limited; Xmind of
 Xmind Ltd.; Excalidraw of Excalidraw. HandNote is an independent third-party plugin, not affiliated
 with or endorsed by any of them or by Obsidian.
+
+## Separate desktop MCP server
+
+The optional stdio server in `tools/headless` uses a separate lockfile. Its dependencies are not shipped in the Obsidian plugin. See the [license inventory](docs/ai-integration/DEPENDENCIES.md), the [KaTeX font license](tools/headless/KATEX-FONTS-LICENSE.txt), and the server build's `dist/dependencies.tsv` and PDF.js license files.

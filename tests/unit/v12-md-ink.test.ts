@@ -9,9 +9,9 @@ import { DEFAULT_PEN_PARAMS } from '../../src/ink/presets';
 import { annotationHasInk, ownsAnnotation } from '../../src/inkmd/auto-open';
 
 test('md-ink: annotations live beside Markdown; legacy paths remain discoverable', () => {
-  assert.equal(annotationPath('Courses/ML/Lecture 3.md'), 'Courses/ML/Lecture 3.md.handnote');
-  assert.equal(annotationPath('Daily.MD'), 'Daily.MD.handnote');
-  assert.equal(annotationPath('a.b.md'), 'a.b.md.handnote');
+  assert.equal(annotationPath('Courses/ML/Lecture 3.md'), 'Courses/ML/Lecture 3 (HandNote).handnote');
+  assert.equal(annotationPath('Daily.MD'), 'Daily (HandNote).handnote');
+  assert.equal(annotationPath('a.b.md'), 'a.b (HandNote).handnote');
   assert.equal(legacyAnnotationPath('Courses/ML/Lecture 3.md'), `${ANNOTATION_FOLDER}/Courses/ML/Lecture 3.handnote`);
   assert.equal(relocatedChild('Courses/ML/a.md.handnote', 'Courses', 'School'), 'School/ML/a.md.handnote');
   assert.equal(relocatedChild('Courses-other/a.md.handnote', 'Courses', 'School'), 'Courses-other/a.md.handnote');

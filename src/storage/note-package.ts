@@ -1,8 +1,20 @@
 import { Platform, type App, type DataAdapter, type TFile } from 'obsidian';
-declare const require: (name: string) => any;
-import type { HandNoteDocument } from '../document/model';
+type RangeReader = {open(path:string,mode:'r'):Promise<{
+  read(data:Uint8Array,offset:number,length:number,position:number):Promise<{bytesRead:number}>;
+  close():Promise<void>;
+}>};
+declare function require(name:'fs'):{promises?:RangeReader}|undefined;
+import type { HandNoteDocument, DocSource } from '../document/model';
 import { crc32, crcUpdate, descriptor, directory, localHeader, type StoredEntry } from './zip-store';
+import { shaText } from './local-append';
 import { SaveRace } from './sync-guard';
+
+// appendBinary is public from 1.12.3. Check the actual adapter before converting
+// a plain note or starting a checkpoint, including on older mobile runtimes.
+function binaryWriter(adapter:{appendBinary?(path:string,data:ArrayBuffer):Promise<void>}) {
+  if(typeof adapter.appendBinary!=='function') throw new Error('This adapter cannot append binary data. Update Obsidian to 1.12.3 or later.');
+  return adapter.appendBinary.bind(adapter);
+}
 
 const NOTE = 'handnote.json';
 const CHUNK = 4 * 1024 * 1024;
@@ -35,7 +47,7 @@ class Reader {
     const desktop = this.adapter as DataAdapter & { getFullPath?: (path: string) => string };
     // Mobile adapters also expose getFullPath and a require shim. Neither implies Node.js.
     // Only probe native modules on desktop, and tolerate unavailable module shims there.
-    let fs;
+    let fs:RangeReader|undefined;
     if (Platform.isDesktopApp && typeof desktop.getFullPath === 'function' && typeof require === 'function') {
       try { fs = require('fs')?.promises; } catch { /* use the adapter/resource reader */ }
     }
@@ -200,6 +212,7 @@ export class NotePackages {
   async ensure(file: TFile): Promise<void> {
     await this.locked(file.path, async () => {
       const ix = await this.index(file.path); if (ix.packed) return;
+      binaryWriter(this.app.vault.adapter);
       const bytes = new TextEncoder().encode(ix.text), entry = { name: NOTE, offset: 0, size: bytes.length, crc: crc32(bytes) };
       if (bytes.length > MAX_NOTE_BYTES) throw new NoteSizeLimit();
       const head = localHeader(NOTE), tail = directory([entry], head.length + bytes.length + 16);
@@ -211,6 +224,7 @@ export class NotePackages {
   }
   private async append(path: string, ix: Index, files: { name: string; blob: Blob }[], signal?: AbortSignal, noteText?: string, writing?: () => boolean): Promise<void> {
     const adapter = this.app.vault.adapter, entries = ix.entries.slice(); let offset = ix.size;
+    const appendBytes=binaryWriter(adapter);
     let stamp = ix.mtime, writtenSize = ix.size, replaced = false;
     const waitForPen = async () => {
       while (writing?.()) await new Promise(resolve => setTimeout(resolve, 32));
@@ -219,7 +233,7 @@ export class NotePackages {
       await waitForPen();
       const before = await adapter.stat(path);
       if (!before || before.size !== writtenSize || before.mtime !== stamp) { replaced = true; throw new Error('Package changed during append'); }
-      await adapter.appendBinary(path, bytes);
+      await appendBytes(path, bytes);
       const after = await adapter.stat(path);
       if (!after || after.size !== writtenSize + bytes.byteLength) { replaced = true; throw new Error('Package changed during append'); }
       writtenSize = after.size; stamp = after.mtime;
@@ -259,13 +273,53 @@ export class NotePackages {
       // Re-publish the old complete directory after failed/cancelled append; old note and
       // originals stay intact. A crash before this still recovers the earlier directory.
       const stat = await adapter.stat(path);
-      if (!replaced && stat?.size === writtenSize && stat.mtime === stamp) await adapter.appendBinary(path, directory(ix.entries, stat.size).buffer).catch(() => undefined);
+      if (!replaced && stat?.size === writtenSize && stat.mtime === stamp) await appendBytes(path, directory(ix.entries, stat.size).buffer).catch(() => undefined);
       this.cache.delete(path); throw e;
     }
   }
   add(path: string, files: { name: string; blob: Blob }[], signal?: AbortSignal): Promise<void> {
     return this.locked(path, async () => { const ix = await this.index(path); if (!ix.packed) throw new Error('Not a package'); await this.append(path, ix, files, signal); });
   }
+  // Keep the MCP package fingerprint independent of JS property order.
+  private async samePackage(ix:Index,base:string,revision:string) {
+    if(!ix.packed || ix.text!==base) return false;
+    const entries=ix.entries.map(({name,size,offset,crc})=>({name,size,offset,crc}));
+    return await shaText(ix.text+JSON.stringify(entries))===revision;
+  }
+
+  matchesPackage(path:string,base:string,revision:string) {
+    return this.locked(path,async()=>{
+      this.invalidate(path);
+      return this.samePackage(await this.index(path),base,revision);
+    });
+  }
+
+  // Only the bounded note record and ZIP directory are appended. Submit them
+  // together, leaving the previous complete checkpoint intact on interruption.
+  writeLive(path:string,text:string,base:string,revision:string,permit:()=>Promise<boolean>) {
+    return this.locked(path,async()=>{
+      this.invalidate(path);
+      const ix=await this.index(path);
+      if(!await this.samePackage(ix,base,revision)) throw new SaveRace();
+      const bytes=new TextEncoder().encode(text);
+      const entry={name:NOTE,size:bytes.length,crc:crc32(bytes),offset:ix.size};
+      const entries=ix.entries.map(e=>e.name===NOTE?entry:e);
+      const head=localHeader(NOTE),tail=descriptor(entry);
+      const offset=ix.size+head.length+bytes.length+tail.length;
+      const blob=new Blob([head,bytes,tail,directory(entries,offset)]);
+      if(blob.size>16*1024*1024 || ix.size+blob.size>0xffff0000) throw new NoteSizeLimit();
+      const payload=await blob.arrayBuffer();
+      const adapter=this.app.vault.adapter;
+      const appendBytes=binaryWriter(adapter);
+      const stat=await adapter.stat(path);
+      if(stat?.size!==ix.size || stat.mtime!==ix.mtime || !await permit()) throw new SaveRace();
+      this.invalidate(path);
+      await appendBytes(path,payload);
+      const saved=await this.index(path);
+      if(saved.size!==ix.size+blob.size || saved.text!==text) throw new Error('Incomplete package checkpoint');
+    });
+  }
+
   write(path: string, text: string, expected: string, writing?: () => boolean): Promise<void> {
     return this.locked(path, async () => {
       const ix = await this.index(path);
@@ -274,8 +328,8 @@ export class NotePackages {
       // Canonical notes place source references in the first line. Avoid parsing every
       // stroke to validate the embedded files during autosave. Still accept older JSON.
       const line = text.indexOf('\n');
-      const note = line > 0 && text[line - 1] === ',' && text.startsWith('"pages":[', line + 1)
-        ? JSON.parse(text.slice(0, line - 1) + '}') : JSON.parse(text);
+      const note = (line > 0 && text[line - 1] === ',' && text.startsWith('"pages":[', line + 1)
+        ? JSON.parse(text.slice(0, line - 1) + '}') : JSON.parse(text)) as {id:string;sources?:DocSource[]};
       for (const source of note.sources ?? []) {
         if (!source.entry || source.containerId !== note.id) continue;
         for (const name of [source.entry, source.layoutEntry].filter(Boolean)) {

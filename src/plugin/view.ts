@@ -1,15 +1,19 @@
+import { lifetime, shaText, waitForInput, type Outcome, type Confirmation, type Receive } from '../storage/local-append';
+import { mergeRecords } from '../storage/merge-records';
+import { confirmChange, proposal } from './live-change';
+import { openEditor } from '../storage/editor-claim';
 import { notePackages, bindPackageSources } from '../storage/note-package';
 import { FileView, Modal, Notice, Platform, TFile, setIcon, type WorkspaceLeaf } from 'obsidian';
 import { imageMime } from './mime';
-import { HandNoteEditor } from '../editor/handnote-editor';
+import { HandNoteEditor, type ReadingPosition } from '../editor/handnote-editor';
 import { NotebookStrokeCache, parseDocument, serializeDocument } from '../document/codec';
-import { createDocument, defaultBackground, newId, paperById, type HandNoteDocument } from '../document/model';
+import { createDocument, createPage, defaultBackground, newId, paperById, type HandNoteDocument } from '../document/model';
 import { conflictCopyPath, decideExternalChange, decideSave, SaveRace } from '../storage/sync-guard';
 import { InkSaveTimers } from '../storage/ink-save-timers';
 import { journalStrokeCount, restoreJournal, sameRecoveryContent } from '../storage/recovery';
 import type HandNotePlugin from './main';
 import { registerSources } from '../rendering/doc-layer';
-import { t, tf } from '../ui/i18n';
+import { t, tf, currentLanguage } from '../ui/i18n';
 import { documentMenuActions } from '../ui/document-actions';
 import { pickNoteLink } from './links';
 
@@ -26,6 +30,8 @@ export class HandNoteView extends FileView {
   editor: HandNoteEditor | null = null;
   private doc: HandNoteDocument | null = null;
   private readonly strokeCache = new NotebookStrokeCache();
+  private releaseEditor?: () => Promise<void>;
+  private baseText: string | null = null;
   private baseRevision = 0;
   private lastWrittenRevision = -1;
   private dirty = false;
@@ -42,6 +48,7 @@ export class HandNoteView extends FileView {
   private loadToken = 0;
   /** opened from a damaged file: read-only, the user saves the recovered strokes as a copy */
   private recovered = false;
+  private reviewingRecovery = false;
 
   constructor(
     leaf: WorkspaceLeaf,
@@ -79,6 +86,20 @@ export class HandNoteView extends FileView {
       return false;
     });
     this.registerEvent(
+      this.app.vault.on('rename', (f) => {
+        if (this.file && f === this.file) {
+          this.appendGrant = undefined;
+          const token = this.loadToken;
+          void openEditor(this.app.vault.adapter, f.path, this.offerAppend(token,f.path)).then(async release => {
+            if (token !== this.loadToken) return release();
+            const old = this.releaseEditor;
+            this.releaseEditor = release;
+            await old?.();
+          }).catch(() => { this.observedRace = true; });
+        }
+      }),
+    );
+    this.registerEvent(
       this.app.vault.on('modify', (f) => {
         if (this.file && f.path === this.file.path) void this.onExternalModify();
       }),
@@ -86,7 +107,10 @@ export class HandNoteView extends FileView {
   }
 
   async onClose(): Promise<void> {
+    this.loadToken++;
     await this.flush();
+    await this.releaseEditor?.();
+    this.releaseEditor = undefined;
     this.destroyEditor();
   }
 
@@ -95,7 +119,16 @@ export class HandNoteView extends FileView {
     this.destroyEditor();
     this.contentEl.empty();
     let text: string;
-    try { text = await notePackages(this.app).read(file.path); }
+    try {
+      await this.releaseEditor?.();
+      const release = await openEditor(this.app.vault.adapter, file.path, this.offerAppend(token,file.path));
+      if (token !== this.loadToken) return release();
+      this.releaseEditor = release;
+      const packages = notePackages(this.app);
+      packages.invalidate(file.path);
+      text = await packages.read(file.path);
+      this.baseText = text;
+    }
     catch (e) {
       if (token !== this.loadToken) return;
       this.readOnly = true;
@@ -145,12 +178,17 @@ export class HandNoteView extends FileView {
     this.baseRevision = doc.revision;
     this.lastWrittenRevision = doc.revision;
     this.dirty = false;
+    this.reviewingRecovery = true;
     this.mountEditor(doc, file);
-    await this.checkJournal(doc, text);
+    const pending = await this.checkJournal(doc, text);
+    if (token === this.loadToken && !pending) this.reviewingRecovery = false;
   }
 
   async onUnloadFile(_file: TFile): Promise<void> {
+    this.loadToken++;
     await this.flush();
+    await this.releaseEditor?.();
+    this.releaseEditor = undefined;
     this.destroyEditor();
     this.doc = null;
   }
@@ -171,7 +209,7 @@ export class HandNoteView extends FileView {
     this.editor = new HandNoteEditor(this.contentEl, doc, this.plugin.settings.editor, {
       isMobileApp: Platform.isMobileApp,
       useOpeningStrips: Platform.isDesktopApp || Platform.isAndroidApp,
-      loadPosition: () => this.app.loadLocalStorage('handnote:position:' + file.path),
+      loadPosition: () => this.app.loadLocalStorage('handnote:position:' + file.path) as ReadingPosition | null,
       savePosition: position => this.app.saveLocalStorage('handnote:position:' + file.path, position),
       notify: (msg) => new Notice(msg, 4000),
       onChange: () => this.markDirty(),
@@ -250,6 +288,8 @@ export class HandNoteView extends FileView {
   }
 
   private destroyEditor(): void {
+    this.appendGrant = undefined;
+    this.appendNotice = undefined;
     this.timers.cancel();
     this.editor?.destroy();
     this.editor = null;
@@ -309,7 +349,8 @@ export class HandNoteView extends FileView {
 
     const disk = await this.readDisk(file);
     if (!idle()) return;
-    const decision = decideSave(disk, { docId: doc.id, revision: this.baseRevision });
+    const decision = decideSave(disk, { docId: doc.id, revision: this.baseRevision, text: this.baseText });
+    if (disk !== null && !disk.trim() && this.baseText?.trim()) throw new Error('Incomplete sync. Reopen after sync.');
     if (decision.action === 'missing') {
       this.editor?.setStatus('error');
       new Notice(t('fileGoneNotice'), 10000);
@@ -336,6 +377,7 @@ export class HandNoteView extends FileView {
     const unchanged = packed && decision.action === 'write' && !this.observedRace && disk !== null && sameRecoveryContent(disk, text);
     if (!unchanged) {
       try {
+        if (packed) packages.invalidate(file.path);
         if (packed) await packages.write(file.path, text, disk ?? '', () => this.editor?.isWriting ?? false);
         else await packages.writePlain(file, text, current => { if (current !== disk) throw new SaveRace(); });
       } catch (e) {
@@ -347,6 +389,7 @@ export class HandNoteView extends FileView {
         throw e;
       }
       Object.assign(doc, metadata);
+      this.baseText = text;
       this.baseRevision = this.lastWrittenRevision = newRev;
       this.observedRace = false;
     }
@@ -390,7 +433,117 @@ export class HandNoteView extends FileView {
     }
   }
 
-  private async checkJournal(doc: HandNoteDocument, disk: string): Promise<void> {
+  // A grant is tied to this view/document and one generation of local settings.
+  private appendGrant?: AbortSignal;
+  private appendNotice?: {notice:Notice; until:number; items:number; pages:number};
+
+  private notifyAppend(count:number, fresh:boolean) {
+    const now=Date.now(), zh=currentLanguage()==='zh';
+    const batch=this.appendNotice && now<this.appendNotice.until ? this.appendNotice : undefined;
+    const items=(batch?.items??0)+count, pages=(batch?.pages??0)+Number(fresh);
+    const counts=[
+      items && (zh?items+' 个对象':items+(items===1?' item':' items')),
+      pages && (zh?pages+' 页':pages+(pages===1?' page':' pages')),
+    ];
+    const text=(zh?'AI 已添加 ':'AI added ')+counts.filter(Boolean).join(zh?'、':' and ');
+    if(batch) {
+      batch.items=items;
+      batch.pages=pages;
+      batch.notice.setMessage(text);
+    } else this.appendNotice={notice:new Notice(text,3500),until:now+3500,items,pages};
+  }
+
+  private offerAppend = (token:number,path:string):Receive => async (request,valid,withdrawn,waiting) => {
+    if(token!==this.loadToken || path!==this.file?.path) return {outcome:'changed'};
+    const doc=this.doc, file=this.file, editor=this.editor, base=this.baseText;
+    const policy=this.plugin.appendPolicy.signal, seq=this.changeSeq;
+    const signal=AbortSignal.any([withdrawn,policy]);
+    const failure=():Outcome=>{
+      if(policy.aborted) return {outcome:'policy_changed'};
+      if(Date.now()>=request.expires) return {outcome:'expired'};
+      if(this.observedRace || this.baseText!==base || this.doc!==doc || this.changeSeq!==seq) return {outcome:'changed'};
+      return {outcome:'busy'};
+    };
+    if(policy.aborted || (request.started??request.expires-lifetime)<=this.plugin.appendPolicyChanged) return {outcome:'policy_changed'};
+    if(!doc || !file || !editor || !base || this.readOnly || this.recovered || doc.annotates ||
+      this.observedRace || this.reviewingRecovery) return failure();
+    // Never flush a live stroke or a text editor. Let normal autosave run. A
+    // completed edit changes the base and requires the agent to reread.
+    if(!await waitForInput(Math.min(this.plugin.appendWait,request.expires-Date.now()),
+      ()=>editor.acceptingAppend && !this.dirty,signal)) return failure();
+    const clean=()=>!signal.aborted && token===this.loadToken && this.file===file && file.path===path &&
+      editor===this.editor && doc===this.doc && this.baseText===base && this.changeSeq===seq && !this.dirty &&
+      !this.readOnly && !this.recovered && !this.reviewingRecovery && !this.observedRace &&
+      editor.acceptingAppend && Date.now()<request.expires;
+    if(!clean()) return failure();
+    const packages=notePackages(this.app);
+    if(request.markdown || (request.packed ? !await packages.matchesPackage(path,base,request.revision) :
+      await shaText(base)!==request.revision || await packages.isPacked(path))) return {outcome:'changed'};
+    const index=doc.pages.findIndex(p=>p.id===request.pageId);
+    const page=doc.pages[index], fresh=request.newPage;
+    if(!page || page.board || (page.doc && (!request.packed || fresh || doc.sources?.[page.doc.src]?.kind!=='pdf')) || !Array.isArray(request.items) || request.items.length>100 ||
+      (fresh!==undefined && (typeof fresh!=='string' || !/^[a-zA-Z0-9_-]{1,96}$/.test(fresh) ||
+        doc.pages.some(p=>p.id===fresh)))) return {outcome:'unsupported'};
+    const dest=fresh ? {...createPage(page.width,page.height,defaultBackground(page.background.kind)),id:fresh} : page;
+    const originalItems=page.items;
+    const plan=proposal(dest,request);
+    if(!plan) return {outcome:'unsupported'};
+    const {items,after,removed}=plan;
+    if(!await valid() || !clean()) return failure();
+    const mode=request.scope==='append' ? this.plugin.appendMode : 'ask';
+    const automatic=mode==='auto' || (mode==='session' && this.appendGrant===policy);
+    const confirmation:Confirmation=mode==='auto'?'automatic':mode==='session'?
+      (automatic?'session':'session_granted'):'user';
+    if(!automatic) {
+      await waiting();
+      if(!clean()) return failure();
+      const approved=await confirmChange(this.contentEl,request,items,fresh?doc.pages.length+1:index+1,signal,mode==='session',removed);
+      if(signal.aborted || Date.now()>=request.expires) return failure();
+      if(!approved) return {outcome:'rejected'};
+    }
+    let result:Outcome|undefined;
+    const save=async()=>{
+      if(!clean() || !await valid()) return;
+      if(!await this.strokeCache.prepare(doc,clean) || !clean()) return;
+      const pages=doc.pages.slice();
+      const target={...dest,items:after};
+      if(fresh) pages.push(target); else pages[index]=target;
+      const metadata={revision:doc.revision+1,modified:Date.now(),device:this.plugin.settings.deviceId};
+      const next={...doc,...metadata,pages};
+      const text=mergeRecords(serializeDocument(next,this.strokeCache),JSON.parse(base),doc,next);
+      if(new TextEncoder().encode(text).length>33554432 || !clean() || !await valid()) return;
+      // Serialise with autosaves, then compare the original again inside Vault.process.
+      // No mutation of the live document on a stale request or failed disk write.
+      try {
+        if(request.packed) await packages.writeLive(path,text,base,request.revision,async()=>await valid() && clean());
+        else await packages.writePlain(file,text,disk=>{
+          if(disk!==base || !clean()) throw new SaveRace();
+        });
+      } catch (e) { if(e instanceof SaveRace) return; throw e; }
+      // The user can resume editing during adapter I/O. Keep their new state
+      // and let the existing conflict handler preserve the disk version.
+      if(this.doc!==doc || this.editor!==editor || file.path!==path || this.changeSeq!==seq ||
+        (!fresh && page.items!==originalItems)) {
+        if(this.doc===doc) this.observedRace=true;
+        result={outcome:'unknown'};return;
+      }
+      Object.assign(doc,metadata);
+      this.baseRevision=this.lastWrittenRevision=doc.revision;
+      this.baseText=text;
+      editor.adoptAppend(fresh?target:page,after,!!fresh);
+      this.changeSeq++;
+      this.plugin.links?.opened(file,doc);
+      if(!this.dirty) editor.setStatus('saved');
+      result={outcome:'saved',confirmation};
+      if(confirmation==='session_granted' && !policy.aborted && token===this.loadToken) this.appendGrant=policy;
+      if(automatic) this.notifyAppend(items.length,!!fresh);
+    };
+    this.saving=this.saving.then(save).catch(()=>{result={outcome:'unknown'};});
+    await this.saving;
+    return result ?? (!clean()?failure():{outcome:'changed'});
+  };
+
+  private async checkJournal(doc: HandNoteDocument, disk: string): Promise<true | void> {
     const seq = this.changeSeq;
     const j = await this.plugin.recovery.readJournal(doc.id);
     if (!j || this.doc !== doc || this.changeSeq !== seq) return;
@@ -400,6 +553,7 @@ export class HandNoteView extends FileView {
     }
     const when = new Date(j.savedAt).toLocaleString();
     new RecoveryModal(this.app, when, journalStrokeCount(j.content), countStrokes(doc), (restore) => {
+      if(this.doc===doc) this.reviewingRecovery=false;
       if (this.doc !== doc || !this.editor || this.changeSeq !== seq) return;
       if (restore) {
         const jdoc = restoreJournal(j.content, doc);
@@ -412,6 +566,7 @@ export class HandNoteView extends FileView {
         // conflict copy instead of overwriting it.
         jdoc.revision = doc.revision;
         this.baseRevision = j.baseRevision;
+        this.appendGrant = undefined;
         this.doc = jdoc;
         this.editor.setDocument(jdoc, { keepCamera: true });
         this.markDirty();
@@ -419,6 +574,7 @@ export class HandNoteView extends FileView {
         void this.plugin.recovery.clearJournal(doc.id).catch(() => undefined);
       }
     }).open();
+    return true;
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -436,8 +592,9 @@ export class HandNoteView extends FileView {
       return;
     }
     if (disk === null || doc !== this.doc || file !== this.file || !this.editor) return;
-    const d = decideExternalChange(disk, { lastWrittenRevision: this.lastWrittenRevision, docId: doc.id, dirty: this.dirty });
+    const d = decideExternalChange(disk, { lastWrittenRevision: this.lastWrittenRevision, docId: doc.id, dirty: this.dirty || !!this.editor.isWriting, text: this.baseText });
     if (d === 'ignore-own-write') return;
+    if (!this.readOnly && !this.editor.acceptingAppend) { this.observedRace = true; return; }
     if (d === 'keep-local-and-resolve-on-save') {
       // the next save will keep the disk version as a conflict copy before writing ours
       return;
@@ -450,11 +607,17 @@ export class HandNoteView extends FileView {
         new Notice(tf('damagedSyncNotice', { name: file.basename }), 12000);
         return;
       }
+      if (d === 'preserve-and-reload' && this.baseText) {
+        await this.preserveConflict(file, this.baseText, 'conflicting revision from sync');
+        if (this.doc !== doc || this.file !== file || !this.editor || this.dirty || (!this.readOnly && !this.editor.acceptingAppend)) return;
+      }
       bindPackageSources(res.doc, file.path);
       this.plugin.links?.opened(file, res.doc);
+      this.appendGrant = undefined;
       this.doc = res.doc;
       this.baseRevision = res.doc.revision;
       this.lastWrittenRevision = res.doc.revision;
+      this.baseText = disk;
       this.readOnly = res.readOnly;
       this.editor.setDocument(res.doc, { keepCamera: true });
       this.editor.setReadOnly(res.readOnly);

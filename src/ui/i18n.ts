@@ -66,6 +66,10 @@ const ZH: Record<string, string> = {
   textSize: '字号',
   font: '字体',
   fontSans: '现代',
+  fontKai: '楷体',
+  fontSong: '宋体',
+  fontHei: '黑体',
+  fontRounded: '圆体',
   fontSerif: '衬线',
   fontMono: '等宽',
   bold: '粗体',
@@ -201,6 +205,10 @@ const EN: Record<string, string> = {
   textSize: 'Size',
   font: 'Font',
   fontSans: 'Modern',
+  fontKai: 'Kaiti',
+  fontSong: 'Songti',
+  fontHei: 'Heiti',
+  fontRounded: 'Yuanti',
   fontSerif: 'Serif',
   fontMono: 'Mono',
   bold: 'Bold',
@@ -722,6 +730,8 @@ export function setLanguage(l: 'zh' | 'en' | null): void {
   lang = l;
   for (const fn of languageListeners) fn();
 }
+
+export function currentLanguage() { return lang ?? detectLanguage(); }
 
 export function t(key: string): string {
   if (!lang) lang = detectLanguage();

@@ -1,7 +1,7 @@
 import { Compartment } from '@codemirror/state';
 import { ViewPlugin, type EditorView, type ViewUpdate } from '@codemirror/view';
 import { FileView, MarkdownView, Notice, TFile, TFolder, editorInfoField, type WorkspaceLeaf } from 'obsidian';
-import { annotationPath, legacyAnnotationPath, relocatedChild, isMarkdownPath } from '../document/annotation-path';
+import { annotationPath, previousAnnotationPath, legacyAnnotationPath, relocatedChild, isMarkdownPath } from '../document/annotation-path';
 import { t } from '../ui/i18n';
 import { InkFileStore } from './ink-file';
 import { MdInkLayer } from './md-ink-layer';
@@ -268,6 +268,13 @@ export class MdInkManager {
     let layer: MdInkLayer | null = null;
     const plugin = this.plugin;
     const store = new InkFileStore(plugin.app, plugin.recovery, () => plugin.settings.deviceId, file.path, {
+      live:()=>layer && !other ? {
+        signal:plugin.appendPolicy.signal,changed:plugin.appendPolicyChanged,wait:plugin.appendWait,
+        host:md.contentEl, text:()=>ev.state.doc.toString(),
+        ready:()=>!!layer?.readyForAddition && md.file===file && this.editorViewOf(md)===ev &&
+          !plugin.app.workspace.getLeavesOfType('markdown').some(l=>l.view!==md && l.view instanceof MarkdownView && l.view.file===file),
+        adopt:items=>layer!.adoptAddition(items),
+      }:null,
       status: (s) => layer?.setStatus(s),
       beforeSave: (d) => layer?.refreshAnchors(d),
       isWriting: () => layer?.isWriting ?? false,
@@ -321,7 +328,7 @@ export class MdInkManager {
     for (const [layer, finished] of this.closingLayers) {
       if (layer.file === file) await finished;
     }
-    for (const path of [annotationPath(mdPath), legacyAnnotationPath(mdPath)]) {
+    for (const path of [annotationPath(mdPath), previousAnnotationPath(mdPath), legacyAnnotationPath(mdPath)]) {
       const sidecar = vault.getAbstractFileByPath(path);
       if (!(sidecar instanceof TFile)) continue;
       const raw = await vault.adapter.read(path);
@@ -337,22 +344,29 @@ export class MdInkManager {
   }
 
   private async moveAnnotations(oldMd: string, newMd: string, file: TFile): Promise<void> {
-    const to = annotationPath(newMd);
+    let to = annotationPath(newMd);
     const open = [...this.layers.values()].filter((l) => l.file === file);
     for (const l of open) await l.flush();
     const app = this.plugin.app;
     const adapter = app.vault.adapter;
     let from = open[0]?.storePath ?? annotationPath(oldMd);
     try {
+      const previous = previousAnnotationPath(oldMd);
+      const movedPrevious = previousAnnotationPath(newMd);
       if (!await adapter.exists(from)) {
         const legacy = legacyAnnotationPath(oldMd);
-        if (await adapter.exists(legacy)) from = legacy;
+        if (await adapter.exists(previous)) from = previous;
+        else if (await adapter.exists(legacy)) from = legacy;
         else if (await adapter.exists(to)) from = to; // moved with its containing folder
+        else if (await adapter.exists(movedPrevious)) from = movedPrevious;
       }
+      if (from === previous || from === movedPrevious) to = movedPrevious;
       if (await adapter.exists(from)) {
-        if (from !== to && await adapter.exists(to)) {
-          new Notice(`HandNote: ${t('mdMoveExists')} "${to}"`, 10000);
-          return;
+        for (const target of [annotationPath(newMd), movedPrevious, legacyAnnotationPath(newMd)]) {
+          if (target !== from && await adapter.exists(target)) {
+            new Notice(`HandNote: ${t('mdMoveExists')} "${target}"`, 10000);
+            return;
+          }
         }
         const header = JSON.parse((await adapter.read(from)).split('\n')[0].replace(/,\s*$/, '') + '}');
         if (header.annotates !== oldMd && header.annotates !== newMd) {

@@ -6,6 +6,7 @@ import type { ShapeKind } from '../document/items';
 import { el } from './dom';
 import { setHnIcon } from './icons';
 import { t, onLanguageChange } from './i18n';
+import { textFonts } from './text-options';
 import { onTap } from './tap';
 
 /** Top-level tool groups of the main toolbar. */
@@ -489,7 +490,7 @@ export class Toolbar {
     const size = control(this.sub, 'hn-text-size', t('textSize'), (b) => a.onTextSize(b));
     el('span', 'hn-btn-label', size, String(s.text.size));
     setHnIcon(el('span', 'hn-ic hn-chev', size), 'chevron-down');
-    const fontLabel = t(s.text.font === 'serif' ? 'fontSerif' : s.text.font === 'mono' ? 'fontMono' : s.text.font === 'hand' ? 'fontHand' : 'fontSans');
+    const fontLabel = textFonts().find(([id]) => id === s.text.font)?.[1] ?? t('fontSans');
     const font = control(this.sub, 'hn-text-font', t('font'), (b) => a.onTextFont(b));
     el('span', 'hn-btn-label', font, fontLabel);
     setHnIcon(el('span', 'hn-ic hn-chev', font), 'chevron-down');

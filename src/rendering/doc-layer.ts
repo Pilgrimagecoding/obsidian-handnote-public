@@ -142,7 +142,6 @@ export function clearDocCache(): void {
   for (const e of cache.values()) e.page.release?.();
   cache.clear();
   onScreen.clear();
-  wantSince.clear();
   failures.clear();
   queue = [];
   running?.ctl.abort();
@@ -186,12 +185,11 @@ export function bucketFor(pxPerUnit: number, pageW: number, pageH: number): numb
 }
 
 /** Pages painted recently (`${src}|${n}` → last time and the bucket wanted then). */
-const onScreen = new Map<string, { at: number; bucket: number }>();
+const onScreen = new Map<string, { at: number; bucket: number; zoom:number; since:number }>();
 /** A page painted within this time counts as on screen. */
 const ON_SCREEN_MS = 1200;
 /** A sharper rendering is started only after the zoom stayed the same this long (no work while pinching). */
 export const SETTLE_MS = 180;
-const wantSince = new Map<string, number>();
 let settleTimer: number | null = null;
 const later = (fn: () => void, ms: number): number => window.setTimeout(fn, ms);
 
@@ -291,7 +289,11 @@ export function docPageImage(id: string, n: number, pageW: number, pageH: number
   // visible, each is rendered a step less sharp instead of pushing the others out of the cache
   const share = (budget * 0.6) / Math.max(1, visiblePages(at) + (onScreen.has(`${id}|${n}`) ? 0 : 1));
   while (bucket > 0.5 && pageW * pageH * bucket * bucket > share) bucket /= 2;
-  onScreen.set(`${id}|${n}`, { at, bucket });
+  // The bucket can stay constant for many frames during a pinch.
+  const keyPage = `${id}|${n}`;
+  const prev = onScreen.get(keyPage);
+  const since = prev?.zoom === pxPerUnit && prev.bucket === bucket ? prev.since : at;
+  onScreen.set(keyPage, { at, bucket, zoom:pxPerUnit, since });
   const key = `${id}|${n}|${bucket}`;
   const t = ++tick;
   let best: Entry | null = null;
@@ -307,19 +309,13 @@ export function docPageImage(id: string, n: number, pageW: number, pageH: number
   if (best) best.used = t;
   if ((!best || best.bucket !== bucket) && renderer && !failures.has(id) && !failures.has(`${id}|${n}`)) {
     // something is shown already: wait until the zoom settles before rendering a sharper one
-    if (best) {
-      const since = wantSince.get(key);
-      for (const k of wantSince.keys()) if (k.startsWith(`${id}|${n}|`) && k !== key) wantSince.delete(k);
-      if (since === undefined || at - since < SETTLE_MS) {
-        if (since === undefined) wantSince.set(key, at);
-        settleTimer ??= later(() => {
-          settleTimer = null;
-          emit();
-        }, SETTLE_MS + 20);
-        return best;
-      }
+    if (best && at - since < SETTLE_MS) {
+      settleTimer ??= later(() => {
+        settleTimer = null;
+        emit();
+      }, SETTLE_MS + 20);
+      return best;
     }
-    wantSince.delete(key);
     const q = queue.find((x) => x.key === key);
     if (q) q.asked = at;
     else if (running?.key !== key) queue.push({ key, src: id, n, bucket, w: Math.round(pageW * bucket), h: Math.round(pageH * bucket), asked: at });

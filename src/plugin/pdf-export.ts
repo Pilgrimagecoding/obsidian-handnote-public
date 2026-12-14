@@ -5,7 +5,11 @@ import { pageToSvg } from '../rendering/svg-export';
 import { GeometryCache } from '../document/geometry-cache';
 import { storedZip } from '../storage/zip-store';
 import { t } from '../ui/i18n';
-declare const require: (name: string) => any;
+type SaveDialog = {showSaveDialog(options:{defaultPath:string;filters:{name:string;extensions:string[]}[]}):
+  Promise<{canceled:boolean;filePath?:string}>};
+declare function require(name:'@electron/remote'):{dialog:SaveDialog};
+declare function require(name:'electron'):{remote?:{dialog:SaveDialog}};
+declare function require(name:'fs'):{promises:{writeFile(path:string,data:Uint8Array):Promise<void>}};
 
 type Format = 'pdf' | 'png' | 'svg';
 let active = false;
@@ -116,7 +120,7 @@ export class DocumentExportModal extends Modal {
         try { dialog = require('@electron/remote').dialog; }
         catch { dialog = require('electron').remote?.dialog; }
         if (dialog) {
-          const result = await dialog.showSaveDialog({ defaultPath: file.name, filters: [{ name: file.type, extensions: [file.name.split('.').pop()] }] });
+          const result = await dialog.showSaveDialog({ defaultPath: file.name, filters: [{ name: file.type, extensions: [file.name.split('.').pop() ?? ''] }] });
           if (result.canceled || !result.filePath) { new Notice(t('exportCancelled')); return; }
           await require('fs').promises.writeFile(result.filePath, new Uint8Array(await file.arrayBuffer()));
           new Notice(t('exportDone').replace('{path}', result.filePath), 8000); this.close(); return;
@@ -145,7 +149,7 @@ export class DocumentExportModal extends Modal {
     new Setting(this.contentEl).setName(t('exportPath')).addText(tx => tx.setValue(path).onChange(v => { path = v; }));
     new Setting(this.contentEl).addButton(b => b.setButtonText(t('exportPdfStart')).setCta().onClick(() => void (async () => {
       try {
-        if (!path.trim() || /(^|[\/])\.\.([\/]|$)/.test(path)) throw new Error(t('exportInvalidPath'));
+        if (!path.trim() || path.trim().split(/[\\/]/).includes('..')) throw new Error(t('exportInvalidPath'));
         const target = normalizePath(path.trim());
         if (this.app.vault.getAbstractFileByPath(target)) throw new Error(t('exportExists'));
         const parent = target.includes('/') ? target.slice(0, target.lastIndexOf('/')) : '';

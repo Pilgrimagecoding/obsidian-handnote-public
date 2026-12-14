@@ -4,7 +4,7 @@
  * The Markdown file is never written. Its ink lives in an ordinary `.handnote` file in a visible
  * same folder as the note (visible to ordinary vault sync):
  *
- *   Courses/ML/Lecture 3.md  →  Courses/ML/Lecture 3.md.handnote
+ *   Courses/ML/Lecture 3.md  →  Courses/ML/Lecture 3 (HandNote).handnote
  */
 export const ANNOTATION_FOLDER = 'HandNote annotations';
 
@@ -13,6 +13,11 @@ export function isMarkdownPath(path: string): boolean {
 }
 
 export function annotationPath(mdPath: string): string {
+  return mdPath.replace(/^\/+/, '').replace(/\.md$/i, '') + ' (HandNote).handnote';
+}
+
+/** Keep existing colocated sidecars at their original paths, including recovery journals. */
+export function previousAnnotationPath(mdPath: string): string {
   return `${mdPath.replace(/^\/+/, '')}.handnote`;
 }
 

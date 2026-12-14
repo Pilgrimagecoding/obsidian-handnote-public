@@ -22,6 +22,7 @@ import { Popover, renderColorPanel, renderLassoFilterPanel, renderLineStylePanel
 import { ERASER_SIZES, addPaletteColor, type EditorSettings } from '../editor/settings';
 import { Toolbar, groupOf, type PenKind, type ToolGroup } from '../ui/toolbar';
 import { t } from '../ui/i18n';
+import { TEXT_SIZES, textFonts } from '../ui/text-options';
 import { onTap } from '../ui/tap';
 import { canvasDpr } from '../ui/phone';
 import { setHnIcon } from '../ui/icons';
@@ -638,6 +639,22 @@ export class MdInkLayer {
     this.needsInk = true;
     this.schedule();
     this.updateToolbar();
+  }
+
+  get readyForAddition():boolean {
+    return !this.closed && !this.readOnly && !this.typing && !this.view.composing &&
+      !this.isWriting && !this.objects.busy && !this.objects.isEditingText && !this.lasso.busy;
+  }
+
+  adoptAddition(after:Item[]):void {
+    const page=this.page!;
+    const before=page.items;
+    page.items=this.repos(after,before);
+    this.pushUndo({items:{before,after:page.items}});
+    this.inkX=undefined;
+    this.needsInk=true;
+    this.anchorsNeedRefresh=true;
+    this.schedule();
   }
 
   get storePath(): string {
@@ -3665,7 +3682,7 @@ export class MdInkLayer {
       onTextSize: (anchor: HTMLElement) => {
         const p = this.openPopover('text-size', anchor, 'hn-list-panel');
         if (!p) return;
-        const sizes = [10, 12, 14, 16, 18, 20, 24, 28, 32, 40, 48, 64];
+        const sizes = TEXT_SIZES;
         renderListPicker(
           p.el,
           t('textSize'),
@@ -3680,12 +3697,7 @@ export class MdInkLayer {
       onTextFont: (anchor: HTMLElement) => {
         const p = this.openPopover('text-font', anchor, 'hn-list-panel');
         if (!p) return;
-        const fonts: ['sans' | 'serif' | 'mono' | 'hand', string][] = [
-          ['sans', t('fontSans')],
-          ['serif', t('fontSerif')],
-          ['hand', t('fontHand')],
-          ['mono', t('fontMono')],
-        ];
+        const fonts = textFonts();
         renderListPicker(
           p.el,
           t('font'),

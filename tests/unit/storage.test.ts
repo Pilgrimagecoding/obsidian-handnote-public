@@ -29,6 +29,17 @@ test('save decision: write only over the revision we loaded', () => {
   assert.equal(decideSave('', { docId: doc.id, revision: 0 }).action, 'write');
 });
 
+test('a synchronized sibling can share the revision counter but differ in content', () => {
+  const doc = createDocument();
+  const text = serializeDocument(doc);
+  const sibling = serializeDocument({ ...doc, device: 'tablet' });
+  const expected = { docId: doc.id, text, lastWrittenRevision: doc.revision };
+  assert.equal(decideSave(sibling, { ...expected, revision: doc.revision }).action, 'conflict');
+  assert.equal(decideExternalChange(sibling, { ...expected, dirty: true }), 'keep-local-and-resolve-on-save');
+  assert.equal(decideExternalChange(sibling, { ...expected, dirty: false }), 'preserve-and-reload');
+  assert.equal(decideExternalChange(text, { ...expected, dirty: false }), 'ignore-own-write');
+});
+
 test('external change decision', () => {
   const doc = createDocument();
   doc.revision = 7;

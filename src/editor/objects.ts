@@ -5,7 +5,8 @@ import {
   controlFromMid,
   chordMap,
   curveMid,
-  curveMidOf,
+  bendConnector,
+  connectorHandle,
   defaultPoints,
   detachMissing,
   fitConnector,
@@ -36,6 +37,7 @@ import { el, hide, show } from '../ui/dom';
 import { mergeTextPieces, textUnit } from './text-unit';
 import { setHnIcon } from '../ui/icons';
 import { t } from '../ui/i18n';
+import { TEXT_SIZES, textFonts } from '../ui/text-options';
 
 /** What the object controller needs from the editor. */
 export interface ObjectHost {
@@ -243,8 +245,8 @@ export class ObjectController {
     const hit = this.hit(r.page, x, y);
     const tool = this.h.settings().tool;
     if (hit) {
-      // text tool on a text box: type in it at once; grouped text pieces are edited as one text
-      if (tool === 'text' && hit.type === 'text') {
+      // First tap selects a box for dragging. Grouped words still edit as one sentence.
+      if (tool === 'text' && hit.type === 'text' && hit.g) {
         this.editTextUnit(r.page.id, hit.id);
         return;
       }
@@ -637,7 +639,7 @@ export class ObjectController {
     ta.addEventListener('blur', () => {
       // a tap on the floating bar must not end editing before its click runs
       window.setTimeout(() => {
-        if (this.editor?.ta === ta && document.activeElement !== ta && !this.pickingLink) {
+        if (this.editor?.ta === ta && document.activeElement !== ta && !this.bar.contains(document.activeElement) && !this.pickingLink) {
           this.finishEdit();
           this.sync();
         }
@@ -842,8 +844,9 @@ export class ObjectController {
         delete n.label;
         this.replace(page, n);
       }
-      const before = old.type === 'shape' ? (old.label?.text ?? '') : '';
-      if (before !== (item.label?.text ?? '')) this.h.commit(page.id, e.before, page.items);
+      const before = old.type === 'shape' ? old.label : undefined;
+      const after = text ? item.label : undefined;
+      if (before?.text !== after?.text || before?.size !== after?.size || before?.font !== after?.font || before?.color !== after?.color) this.h.commit(page.id, e.before, page.items);
       else page.items = e.before;
     } else if (item && old && e.kind === 'topic' && item.type === 'mindmap' && old.type === 'mindmap' && e.topic) {
       const now = findNode(item.root, e.topic);
@@ -874,8 +877,11 @@ export class ObjectController {
       const size = it.label?.size ?? 14;
       font = `400 ${size * z}px/${LINE_HEIGHT} ${fontFamily(it.label?.font ?? 'sans')}`;
       color = it.label?.color ?? it.stroke;
-      const h = Math.min(it.h, Math.max(size * LINE_HEIGHT * 2, it.h * 0.6));
-      box = { x: it.x + it.w * 0.08, y: it.y + (it.h - h) / 2, w: it.w * 0.84, h };
+      const inset = it.kind === 'diamond' ? 0.25 : it.kind === 'ellipse' ? 0.15 : 0.06;
+      const width = Math.max(size * 3, it.w * (1 - 2 * inset));
+      const lines = Math.max(1, e.ta.value.split('\n').length);
+      const h = Math.max(size * LINE_HEIGHT + 6, Math.min(it.h, size * LINE_HEIGHT * lines + 6));
+      box = { x: it.x + (it.w - width) / 2, y: it.y + (it.h - h) / 2, w: width, h };
     } else if (e.kind === 'topic' && it.type === 'mindmap' && e.topic) {
       const l = mapLayout(it);
       const n = l.byId.get(e.topic);
@@ -1132,7 +1138,7 @@ export class ObjectController {
         else delete n2.to;
         return n2;
       }
-      if (c) {
+      if (c && orig.kind === 'curve') {
         // keep the bulge relative to the chord
         const m = curveMid(orig.a, c, orig.b);
         const off: Pt = [m[0] - (orig.a[0] + orig.b[0]) / 2, m[1] - (orig.a[1] + orig.b[1]) / 2];
@@ -1143,12 +1149,7 @@ export class ObjectController {
       else delete n.to;
       return n;
     }
-    if (isLine(orig) && hd === 'c' && orig.c) {
-      // dragging the middle of a cubic (U / S shape) makes it a simple arc through that point
-      const n: ShapeItem = { ...orig, c: controlFromMid(orig.a, [p.x, p.y], orig.b) };
-      delete n.c2;
-      return fitConnector(n);
-    }
+    if (isLine(orig) && hd === 'c') return bendConnector(orig, [p.x, p.y]);
     if (isLine(orig) && hd.startsWith('p') && orig.pts) {
       const i = Number(hd.slice(1));
       const pts = orig.pts.slice();
@@ -1203,7 +1204,11 @@ export class ObjectController {
       if (hd.includes('w')) x = orig.x + orig.w - w;
       if (hd.includes('n')) y = orig.y + orig.h - h;
     }
-    if (orig.type === 'text') return fitTextBox({ ...orig, x, w: Math.max(orig.size * 2, w), autoWidth: false });
+    if (orig.type === 'text') {
+      w = Math.max(orig.size * 2, w);
+      if (hd === 'w') x = orig.x + orig.w - w;
+      return fitTextBox({ ...orig, x, w, autoWidth: false });
+    }
     return resizeItem(orig, { x, y, w, h });
   }
 
@@ -1258,7 +1263,7 @@ export class ObjectController {
       if (line) {
         if (hd === 'a') pt = item.a;
         else if (hd === 'b') pt = item.b;
-        else if (hd === 'c' && item.kind === 'curve' && item.c) pt = curveMidOf({ a: item.a, b: item.b, c: item.c, c2: item.c2 });
+        else if (hd === 'c') pt = connectorHandle(item);
         else if (hd.startsWith('p') && item.pts) {
           const i = Number(hd.slice(1));
           if (i < vertexCount) pt = [item.pts[i * 2], item.pts[i * 2 + 1]];
@@ -1277,6 +1282,34 @@ export class ObjectController {
     else if (this.editor) this.styleContentEditor(rect, item);
     box.classList.toggle('is-map', item.type === 'mindmap');
     this.renderBar(item, p0, item.w * z, item.h * z);
+  }
+
+  private labelOptions(item: ShapeItem): void {
+    const label = item.label ?? { text: '', size: 14, color: item.stroke };
+    const update = (patch: Partial<Pick<TextItem, 'font' | 'size'>>) => {
+      const f = this.find();
+      if (!f || f.item.id !== item.id || this.h.readOnly()) return;
+      const next = { ...label, ...patch };
+      if (this.editor?.kind !== 'label') return this.applyStyle({ label: next });
+      this.replace(f.page, { ...item, label: next });
+      this.h.requestScene();
+      this.sync();
+      this.editor.ta.focus({ preventScroll: true });
+    };
+    const picker = <T extends string | number>(title: string, values: [T, string][], value: T, pick: (v: T) => void) => {
+      const select = el('select', 'hn-label-option', this.bar);
+      select.setAttribute('aria-label', title);
+      select.title = title;
+      for (const [id, name] of values) {
+        const option = el('option', '', select, name);
+        option.selected = value === id;
+      }
+      select.addEventListener('pointerdown', e => e.stopPropagation());
+      select.addEventListener('change', () => pick(values[select.selectedIndex][0]));
+    };
+    picker(t('font'), textFonts(), label.font ?? 'sans', font => update({ font }));
+    const sizes = TEXT_SIZES.includes(label.size) ? TEXT_SIZES : [label.size, ...TEXT_SIZES];
+    picker(t('textSize'), sizes.map(n => [n, String(n)]), label.size, size => update({ size }));
   }
 
   private renderBar(item: Item, p0: { x: number; y: number }, w: number, h: number): void {
@@ -1315,6 +1348,7 @@ export class ObjectController {
         add('markdown', t('latexCopy'), () => void this.h.copyText(formulaMarkdown(item.latex)).then((ok) => ok && this.h.notify(t('latexCopied'))));
       }
       if (item.type === 'shape' && !isLine(item) && !this.editor) add('edit', t('labelEdit'), () => this.sel && this.startEdit(this.sel.pageId, this.sel.id, false, undefined, 'label'));
+      if (item.type === 'shape' && !isLine(item) && (item.label || this.editor?.kind === 'label')) this.labelOptions(item);
       if (item.type === 'shape' && this.editor) add('check', t('done'), () => {
         this.finishEdit();
         this.sync();

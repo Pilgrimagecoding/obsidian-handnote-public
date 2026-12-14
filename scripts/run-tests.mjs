@@ -32,5 +32,9 @@ await esbuild.build({
   ...editionOptions(),
 });
 const testFiles = readdirSync(out).filter((f) => f.endsWith('.mjs')).map((f) => path.join(out, f));
-const r = spawnSync(process.execPath, ['--test', '--test-reporter=spec', ...testFiles], { stdio: 'inherit' });
+// The historical geometry digests use the original V8 pow implementation.
+// Node 24 can select a platform libm instead. Pin tests only, never the plugin.
+const flags = spawnSync(process.execPath, ['--v8-options'], { encoding: 'utf8' }).stdout
+  .includes('--use-std-math-pow ') ? ['--no-use-std-math-pow'] : [];
+const r = spawnSync(process.execPath, [...flags, '--test', '--test-reporter=spec', ...testFiles], { stdio: 'inherit' });
 process.exit(r.status ?? 1);

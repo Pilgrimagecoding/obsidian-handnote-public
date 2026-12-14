@@ -1,10 +1,13 @@
 import { notePackages } from '../storage/note-package';
+import type { AppendMode } from '../storage/local-append';
+import { integrationSettings } from './integration';
 import {
   Menu,
   Modal,
   Notice,
   Plugin,
   PluginSettingTab,
+  Platform,
   Setting,
   TFile,
   TFolder,
@@ -64,7 +67,29 @@ export default class HandNotePlugin extends Plugin {
   links!: HandNoteLinks;
   private settingsTimer: number | null = null;
 
+  // The preference belongs to this desktop vault. Never sync a grant in data.json.
+  appendMode: AppendMode = 'ask';
+  appendPolicy = new AbortController();
+  appendPolicyChanged = 0;
+  appendWait = 5000;
+
+  resetAppendGrants(mode?: AppendMode): void {
+    if (mode) {
+      this.app.saveLocalStorage('handnote:appendApproval', mode);
+      this.appendMode = mode;
+    }
+    this.appendPolicyChanged = Date.now();
+    this.appendPolicy.abort();
+    this.appendPolicy = new AbortController();
+  }
+
   async onload(): Promise<void> {
+    if (Platform.isDesktopApp) {
+      const wait:unknown = this.app.loadLocalStorage('handnote:appendWait');
+      if (wait===0 || wait===5000 || wait===15000) this.appendWait = wait;
+      const mode:unknown = this.app.loadLocalStorage('handnote:appendApproval');
+      this.appendMode = mode === 'auto' || mode === 'session' ? mode : 'ask';
+    }
     this.settings = sanitizePluginSettings(await this.loadData());
     // persist a freshly generated device id right away
     await this.saveData(this.settings);
@@ -81,7 +106,7 @@ export default class HandNotePlugin extends Plugin {
       notePackages(this.app).invalidate(old);
       notePackages(this.app).invalidate(f.path);
       if (old.endsWith('.handnote')) {
-        const position = this.app.loadLocalStorage('handnote:position:' + old);
+        const position:unknown = this.app.loadLocalStorage('handnote:position:' + old);
         if (position && f.path.endsWith('.handnote')) this.app.saveLocalStorage('handnote:position:' + f.path, position);
         this.app.saveLocalStorage('handnote:position:' + old, null);
       }
@@ -363,6 +388,7 @@ export default class HandNotePlugin extends Plugin {
   }
 
   onunload(): void {
+    this.appendPolicy.abort();
     for (const v of this.views()) void v.flush();
     void this.mdInk?.flushAll();
     if (this.settingsTimer !== null) {
@@ -700,6 +726,7 @@ class HandNoteSettingTab extends PluginSettingTab {
           this.display();
         }));
 
+    integrationSettings(containerEl, this.app, p);
     section('set.notes');
     new Setting(containerEl)
       .setName(t('set.folder'))

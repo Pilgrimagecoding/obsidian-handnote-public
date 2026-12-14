@@ -3,6 +3,7 @@
 // public:  no CoMER weights, sources, hashes, worker messages or inference code may be inside.
 // private: they must be inside, and the banner must say PRIVATE EDITION (so a private build is
 //          recognisable and is never taken for a public one).
+import { pathToFileURL } from 'node:url';
 import { readFileSync } from 'node:fs';
 
 /** Markers that only a build with CoMER local math recognition contains. */
@@ -33,7 +34,7 @@ export function checkEdition(main, edition) {
   return { problems, found };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [file, edition = 'public'] = process.argv.slice(2);
   const r = checkEdition(readFileSync(file, 'utf8'), edition);
   for (const p of r.problems) console.log(`  FAIL ${p}`);

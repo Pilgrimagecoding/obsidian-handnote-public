@@ -191,3 +191,18 @@ test('acknowledged plain writes reuse text, same-size same-mtime external change
   f.adapter.read = read;
   assert.equal(await f.store.read(f.file.path), other);
 });
+
+test('an adapter without binary append cannot convert a plain note or alter a package',async()=>{
+  const f=await fixture();
+  const append=f.adapter.appendBinary;
+  delete f.adapter.appendBinary;
+  await assert.rejects(f.store.ensure(f.file),/cannot append binary/);
+  assert.equal(await f.adapter.read(f.file.path),f.text);
+  f.adapter.appendBinary=append;
+  await f.store.ensure(f.file);
+  const before=await readFile(f.full(f.file.path));
+  delete f.adapter.appendBinary;
+  f.doc.revision++;
+  await assert.rejects(f.store.write(f.file.path,serializeDocument(f.doc),f.text),/cannot append binary/);
+  assert.deepEqual(await readFile(f.full(f.file.path)),before);
+});

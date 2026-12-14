@@ -77,8 +77,8 @@ finger tap on the text lets you type there. Pan into the margins and zoom from 5
 the text laid out sharp at every size.
 
 Annotations follow their line, and highlights follow the words they cover. Ink is saved beside the
-Markdown note as `Note.md.handnote`; **the `.md` file is never changed**. Existing annotation files
-remain compatible. In editing view, notes with annotations open annotation mode automatically.
+Markdown note as `Note (HandNote).handnote`; **the `.md` file is never changed**. Existing `Note.md.handnote` files
+remain at their original paths. In editing view, notes with annotations open annotation mode automatically.
 Use the More menu to export Markdown and ink together as PDF, PNG or SVG, or to leave annotation
 mode. The title-bar HandNote icon also toggles it. iPad zoom and inline SVG embed previews keep
 text and ink sharp. Grouped ink shares one line anchor; nearby strokes written in quick succession
@@ -154,7 +154,7 @@ release notes, and releases carry GitHub build-provenance attestations.
 |---|---|
 | iPad (Obsidian for iPadOS) with Apple Pencil | Primary target: pressure, tilt, palm rejection, finger pan / pinch, two-finger undo |
 | Windows / macOS / Linux | Mouse, pen tablet, touch screen, keyboard shortcuts |
-| iPhone / Android | Should work (no desktop-only APIs are used) but is not tested |
+| iPhone / Android | Mobile editing uses the vault adapter without desktop coordination. Verify on your device. |
 
 Requires Obsidian 1.11.4 or newer. On-device recognition on iPad / iPhone needs iPadOS / iOS 16.4
 or newer.
@@ -170,7 +170,7 @@ or newer.
 - **Can I annotate documents?** Yes, since 0.9.0: PDF, Word (.docx, .doc), PowerPoint (.pptx) and
   Excel (.xlsx). The original file is not changed and nothing is uploaded.
 - **Can I write on my Markdown notes?** Yes, since 0.12.1: by hand, in Obsidian's own editor. The
-  `.md` file is not changed; the ink is saved beside it as `Note.md.handnote`.
+  `.md` file is not changed; the ink is saved beside it as `Note (HandNote).handnote`.
 - **Is there an infinite canvas?** Yes, since 0.11.0: infinite whiteboards, and any note with
   pages can be turned into one.
 - **Is there on-device handwritten-math recognition?** No. Type formulas as LaTeX with a live
@@ -235,7 +235,15 @@ Nothing is sent anywhere unless you set it up yourself:
 
 Keys are kept in Obsidian's secret storage, never in settings files or notes.
 
+## Optional desktop AI integration
+
+HandNote can work with a separately configured local stdio MCP server. In settings, choose a dedicated, synced folder. Access defaults to read-only. The plugin does not install dependencies, update them, run the command or open a network listener. Running the generated command yourself may download the pinned package with npx. An external AI client may send requested text, images and metadata to its provider.
+
+The setup command keeps the stable 0.2.0 server. Save, sync and close all copies before using its write mode. Editing an open note needs a matching newer server. The server requires an explicit `--write` flag for additions and `--write --edit` for controlled changes to existing objects. Open-view changes to existing objects and Markdown additions require confirmation. Automatic approval is limited to additions in supported notebooks. Existing freehand strokes are protected. Local locks cannot detect unsynced remote edits.
+
 ## Privacy
+
+Desktop views use guarded Node file APIs for temporary markers beside open notes and a local per-view watcher outside the vault under `%LOCALAPPDATA%/HandNote/mcp-live-v2` or `~/.local/state/HandNote/mcp-live-v2`. This can start when a note opens, even without an agent connected. Keep that directory and recovery copies private and outside sync. See the [setup and recovery guide](docs/ai-integration/MCP_GUIDE.md), [server documentation](tools/headless/README.md) and [dependency inventory](docs/ai-integration/DEPENDENCIES.md).
 
 No telemetry, no analytics, no account, no server of its own. Every network request — service,
 purpose, data sent, cost, offline behaviour — is listed in [PRIVACY.md](PRIVACY.md).

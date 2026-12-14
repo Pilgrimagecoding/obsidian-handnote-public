@@ -74,6 +74,7 @@ import {
   renderGoToPagePanel,
 } from '../ui/panels';
 import { t, onLanguageChange } from '../ui/i18n';
+import { TEXT_SIZES, textFonts } from '../ui/text-options';
 import { detectEnvironment, resolveInputMode, type InputMode } from '../input/input-mode';
 import { pressureVerdict, quantile } from '../input/diagnostics';
 import { DEFAULT_PEN_PARAMS, EXPERIMENTAL_FOUNTAIN } from '../ink/presets';
@@ -505,6 +506,21 @@ export class HandNoteEditor {
 
   get isWriting(): boolean {
     return this.active !== null || this.erase !== null;
+  }
+
+  get acceptingAppend(): boolean {
+    return !this.closed && !this.readOnly && !this.isWriting && !this.pendingShape &&
+      !this.objects.busy && !this.objects.isEditingText && !this.lasso.busy;
+  }
+
+  // A confirmed addition was already saved via the view's guarded vault.process.
+  // Keep the current editor, camera and undo stack. Never commit pending input.
+  adoptAppend(page:Page, after:Item[], newPage:boolean) {
+    if (this.closed) return;
+    const result=this.history.push(this.doc,newPage ?
+      {kind:'add-page',index:this.doc.pages.length,page} :
+      {kind:'set-items',pageId:page.id,before:page.items,after});
+    this.afterOp(result.structural,false);
   }
 
   /** Replace the document (e.g. reload after an external change). Keeps camera when possible. */
@@ -1572,7 +1588,7 @@ export class HandNoteEditor {
     this.afterOp(r.structural);
   }
 
-  private afterOp(structural: boolean): void {
+  private afterOp(structural: boolean, dirty=true): void {
     this.boardBoundsCache = null;
     if (structural) this.relayout();
     this.setCamera(this.cam);
@@ -1580,7 +1596,7 @@ export class HandNoteEditor {
     this.convertFlow.sync();
     this.requestScene(true);
     this.updateToolbar();
-    this.host.onChange();
+    if (dirty) this.host.onChange();
     this.refreshSidebar();
   }
 
@@ -2048,8 +2064,8 @@ export class HandNoteEditor {
       tap: (p) => {
         // a tap on a [[link]] in a text box opens it, whatever the tool
         if (this.tapLink(p)) return;
-        // a finger tap on text (converted handwriting or a text box) types in it, whatever the tool
-        if (this.tapToEdit(p)) return;
+        // The text tool selects boxes for dragging. Other tools retain the finger-to-type shortcut.
+        if (this.settings.tool !== 'text' && this.tapToEdit(p)) return;
         if (this.doubleTapSwitch(p)) return;
         if (this.settings.tool === 'lasso') {
           this.lasso.clear();
@@ -3044,7 +3060,7 @@ export class HandNoteEditor {
       onTextSize: (anchor: HTMLElement) => {
         const p = this.openPopover('text-size', anchor, 'hn-list-panel');
         if (!p) return;
-        const sizes = [10, 12, 14, 16, 18, 20, 24, 28, 32, 40, 48, 64];
+        const sizes = TEXT_SIZES;
         renderListPicker(
           p.el,
           t('textSize'),
@@ -3059,12 +3075,7 @@ export class HandNoteEditor {
       onTextFont: (anchor: HTMLElement) => {
         const p = this.openPopover('text-font', anchor, 'hn-list-panel');
         if (!p) return;
-        const fonts: ['sans' | 'serif' | 'mono' | 'hand', string][] = [
-          ['sans', t('fontSans')],
-          ['serif', t('fontSerif')],
-          ['hand', t('fontHand')],
-          ['mono', t('fontMono')],
-        ];
+        const fonts = textFonts();
         renderListPicker(
           p.el,
           t('font'),

@@ -20,7 +20,7 @@ import {
   newId,
 } from './model';
 import { boardExtent } from './board';
-import { LINE_KINDS, fitConnector, normAngle, type Attachment, type Item, type ShapeKind, type TextAlign, type TextFont } from './items';
+import { LINE_KINDS, fitConnector, normAngle, isTextFont, type Attachment, type Item, type ShapeKind, type TextAlign } from './items';
 import { MAP_LAYOUTS, MAP_LIMITS, MAP_THEMES, nodeId, type MapLayoutId, type MapThemeId, type MindNode } from '../mindmap/model';
 import { stripControl } from '../utils/text';
 import { readNotebookRecords, StrokeRecords } from './notebook-records';
@@ -522,7 +522,6 @@ export function validateAsset(o: unknown, warnings: string[]): Asset | null {
 }
 
 const SHAPE_KINDS: ShapeKind[] = ['cuboid', 'cylinder', 'cone', 'pyramid', 'rect', 'roundrect', 'ellipse', 'triangle', 'diamond', 'polygon', 'line', 'arrow', 'elbow', 'curve', 'polyline'];
-const FONTS: TextFont[] = ['sans', 'serif', 'mono', 'hand'];
 /** Limits applied to every item read from a file (or produced by AI conversion). */
 export const ITEM_LIMITS = { coord: 100000, text: 20000, polyPoints: 400 };
 const ALIGNS: TextAlign[] = ['left', 'center', 'right'];
@@ -572,7 +571,7 @@ export function validateItem(o: unknown, warnings: string[]): Item | null {
       ...(typeof r.latex === 'string' && r.latex ? { latex: r.latex.slice(0, ITEM_LIMITS.text) } : {}),
       size: Math.min(400, Math.max(4, num(r.size, 16))),
       color: color(r.color, '#1a1a1a'),
-      font: FONTS.includes(r.font as TextFont) ? (r.font as TextFont) : 'sans',
+      font: isTextFont(r.font) ? r.font : 'sans',
       bold: r.bold === true,
       italic: r.italic === true,
       align: ALIGNS.includes(r.align as TextAlign) ? (r.align as TextAlign) : 'left',
@@ -608,7 +607,7 @@ export function validateItem(o: unknown, warnings: string[]): Item | null {
     if (!LINE_KINDS.includes(kind) && r.label && typeof r.label === 'object') {
       const lb = r.label as Record<string, unknown>;
       const text = str(lb.text, '').slice(0, 2000);
-      if (text) sh.label = { text, size: Math.min(200, Math.max(4, num(lb.size, 14))), color: color(lb.color, '#1a1a1a'), ...(FONTS.includes(lb.font as TextFont) ? { font: lb.font as TextFont } : {}) };
+      if (text) sh.label = { text, size: Math.min(200, Math.max(4, num(lb.size, 14))), color: color(lb.color, '#1a1a1a'), ...(isTextFont(lb.font) ? { font: lb.font } : {}) };
     }
     if (LINE_KINDS.includes(kind)) {
       const a = pt(r.a);
@@ -620,6 +619,7 @@ export function validateItem(o: unknown, warnings: string[]): Item | null {
       sh.a = a;
       sh.b = b;
       const c = pt(r.c);
+      if (kind === 'elbow' && c) sh.c = c;
       if (kind === 'curve') sh.c = c ?? [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
       const c2 = pt(r.c2);
       if (kind === 'curve' && c2 && c) sh.c2 = c2;
@@ -779,7 +779,7 @@ export function validateSource(o: unknown, warnings: string[]): DocSource | null
   };
 }
 
-function validateDocument(o: unknown, warnings: string[]): { doc: HandNoteDocument; readOnly: boolean } {
+export function validateDocument(o: unknown, warnings: string[]): { doc: HandNoteDocument; readOnly: boolean } {
   if (!o || typeof o !== 'object') throw new HandNoteParseError('not an object');
   const r = o as Record<string, unknown>;
   if (r.format !== FORMAT_ID) throw new HandNoteParseError('not a HandNote file');

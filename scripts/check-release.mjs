@@ -64,7 +64,7 @@ const requires = [...new Set([...main.matchAll(/require\(["']([^"']+)["']\)/g)].
 // Obsidian provides these at runtime (they are external in the official sample plugin too):
 // "obsidian" always, and CodeMirror for editor extensions (Ink on Markdown, 0.12). Nothing else.
 // Optional desktop modules are called only behind native adapter / desktop capability guards.
-const PROVIDED = ['obsidian', '@codemirror/view', '@codemirror/state', 'fs', 'electron', '@electron/remote'];
+const PROVIDED = ['obsidian', '@codemirror/view', '@codemirror/state', 'fs', 'os', 'electron', '@electron/remote'];
 check(requires.includes('obsidian') && requires.every((r) => PROVIDED.includes(r)), `main.js requires only modules Obsidian provides (${PROVIDED.join(', ')}; found: ${requires.join(', ') || 'none'})`);
 check(!/\bimport\(/.test(main), 'main.js has no dynamic import()');
 check(!/process\.versions|__dirname|child_process/.test(main), 'main.js has no unguarded process/path globals or child processes');

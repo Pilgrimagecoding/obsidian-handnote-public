@@ -10,6 +10,7 @@ export class TFolder { constructor(path) { this.path = path; } }
 export class FileView {}
 export class MarkdownView {}
 export class Notice { constructor(message) {} }
+export const Platform = { isDesktopApp: false };
 export const editorInfoField = {};
 `;
 await esbuild.build({ stdin: { contents: `
@@ -108,7 +109,7 @@ test('workspace restore reads each visible annotated Markdown file once, postpon
 test('new annotations are beside Markdown and do not change Markdown text', async () => {
   const f = fixture(); await f.vault.create('Notes/a.md', '# Original');
   const s = f.store('Notes/a.md'); await s.load(); s.markDirty(); await s.flush();
-  assert.ok(f.files.has('Notes/a.md.handnote')); assert.equal(f.text.get('Notes/a.md'), '# Original');
+  assert.ok(f.files.has('Notes/a (HandNote).handnote')); assert.equal(f.text.get('Notes/a.md'), '# Original');
   assert.equal(parseDocument(f.text.get(s.path)).doc.annotates, 'Notes/a.md'); await s.dispose();
 });
 test('an unreadable annotation is never replaced with an empty note or overwritten on flush', async () => {
@@ -167,7 +168,7 @@ test('legacy annotations migrate byte-for-byte on first open', async () => {
   const f = fixture(), content = ink('Notes/a.md'); await f.vault.create('Notes/a.md', '# Original');
   await f.vault.create('HandNote annotations/Notes/a.handnote', content);
   const s = f.store('Notes/a.md'); assert.ok(await s.load());
-  assert.equal(s.path, 'Notes/a.md.handnote'); assert.equal(f.text.get(s.path), content);
+  assert.equal(s.path, 'Notes/a (HandNote).handnote'); assert.equal(f.text.get(s.path), content);
   assert.ok(!f.files.has('HandNote annotations/Notes/a.handnote')); await s.dispose();
 });
 test('slow pen stroke blocks both scheduled persistence jobs; cancel retries, flush persists immediately', async () => {
@@ -202,7 +203,8 @@ test('folder rename keeps colocated annotations and follows legacy annotations',
   await f.vault.create('Old/a.md', 'a'); await f.vault.create('Old/a.md.handnote', ink('Old/a.md'));
   await f.vault.create('Old/b.md', 'b'); await f.vault.create('HandNote annotations/Old/b.handnote', ink('Old/b.md'));
   await f.vault.rename(folder, 'New'); await f.manager.renameQueue;
-  for (const name of ['a','b']) assert.equal(parseDocument(f.text.get(`New/${name}.md.handnote`)).doc.annotates, `New/${name}.md`);
+  assert.equal(parseDocument(f.text.get('New/a.md.handnote')).doc.annotates, 'New/a.md');
+  assert.equal(parseDocument(f.text.get('New/b (HandNote).handnote')).doc.annotates, 'New/b.md');
   assert.ok(![...f.files.keys()].some(p => p.startsWith('Old/')));
 });
 test('open dirty annotations follow a folder rename without recreating its old path', async () => {
@@ -264,5 +266,17 @@ test('delete waits for a closing tab to save its final annotation', async () => 
   finish();
   await closing;
   await f.manager.renameQueue;
-  assert.ok(!f.files.has('a.md.handnote'));
+  assert.ok(!f.files.has('a (HandNote).handnote'));
+});
+
+test('new annotation names follow rename and trash without touching standalone notes', async () => {
+  const f = fixture(), md = await f.vault.create('a.md', '# a');
+  const standalone = serializeDocument(createDocument());
+  await f.vault.create('a.handnote', standalone);
+  await f.vault.create('a (HandNote).handnote', ink('a.md'));
+  await f.vault.rename(md, 'b.md'); await f.manager.renameQueue;
+  assert.equal(parseDocument(f.text.get('b (HandNote).handnote')).doc.annotates, 'b.md');
+  await f.vault.trash(md, false); await f.manager.renameQueue;
+  assert.ok(!f.files.has('b (HandNote).handnote'));
+  assert.equal(f.text.get('a.handnote'), standalone);
 });

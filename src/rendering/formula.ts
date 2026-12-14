@@ -43,6 +43,7 @@ export interface FormulaDrawing {
   error: string | null;
   /** Rendered by MathJax (false = source fallback). */
   math: boolean;
+  paintExtras?(ctx:CanvasRenderingContext2D, x:number, y:number, scale:number, color:string):void;
 }
 
 export interface MathEngine {
@@ -50,6 +51,7 @@ export interface MathEngine {
   render(latex: string): Promise<HTMLElement>;
   /** Flush MathJax's stylesheet after rendering (Obsidian: finishRenderMath). */
   finish(): Promise<void> | void;
+  capture?(root:HTMLElement, left:number, top:number, base:number):FormulaDrawing['paintExtras'];
 }
 
 export const FORMULA_PAD = 0.25; // em around the formula
@@ -108,7 +110,7 @@ export function renderFormula(latex: string): Promise<FormulaDrawing> {
   if (run) return run;
   const p = (async (): Promise<FormulaDrawing> => {
     if (!engine || typeof document === 'undefined') return sourceDrawing(latex);
-    const host = createDiv();
+    const host = document.createElement('div');
     host.className = 'hn-formula-measure';
     host.style.cssText = `position:fixed;left:-20000px;top:0;font-size:${BASE}px;line-height:normal;pointer-events:none;contain:layout style;color:#000;white-space:nowrap;`;
     document.body.appendChild(host);
@@ -240,7 +242,9 @@ function snapshot(root: HTMLElement, latex: string): FormulaDrawing {
     r.x -= ox;
     r.y -= oy;
   }
-  return { w: (x1 - x0) / BASE, h: (y1 - y0) / BASE, glyphs, rules, error, math: true };
+  const drawing:FormulaDrawing={ w: (x1 - x0) / BASE, h: (y1 - y0) / BASE, glyphs, rules, error, math: true };
+  if(engine?.capture) drawing.paintExtras=engine.capture(root,origin.left+x0,origin.top+y0,BASE);
+  return drawing;
 }
 
 /** Box (page units) of a formula drawn at `size`. */
@@ -259,6 +263,7 @@ export function paintFormula(ctx: CanvasRenderingContext2D, it: FormulaItem): vo
   ctx.save();
   ctx.textBaseline = 'alphabetic';
   ctx.textAlign = 'left';
+  d.paintExtras?.(ctx,ox,oy,s,it.color);
   for (const r of d.rules) {
     ctx.fillStyle = r.color ?? it.color;
     ctx.fillRect(ox + r.x * s, oy + r.y * s, Math.max(r.w * s, 0.3), Math.max(r.h * s, 0.3));

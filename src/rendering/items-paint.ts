@@ -1,4 +1,5 @@
 import type { Page } from '../document/model';
+import { SYSTEM_FONTS } from '../document/items';
 import { arrowEnds, arrowTangents, connectorPoints, isLine, itemCenter, shapeInteriorEdges, shapeOutline, type ImageItem, type Item, type Pt, type ShapeItem, type TextItem } from '../document/items';
 import { lineDashArray } from './dash';
 import { paintFormula } from './formula';
@@ -112,6 +113,7 @@ export const TEXT_PAD = 4;
 export const LINE_HEIGHT = 1.35;
 
 const FAMILIES: Record<TextItem['font'], string> = {
+  ...SYSTEM_FONTS,
   sans: '-apple-system, "PingFang SC", "Helvetica Neue", "Segoe UI", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif',
   serif: '"Songti SC", "Noto Serif CJK SC", "Source Han Serif SC", Georgia, "Times New Roman", serif',
   mono: 'ui-monospace, Menlo, Consolas, "Courier New", monospace',
@@ -415,11 +417,16 @@ function paintShape(ctx: CanvasRenderingContext2D, it: ShapeItem): void {
 }
 
 /** Wrapped, centred label inside a box shape (flowchart node text). */
-function paintLabel(ctx: CanvasRenderingContext2D, it: ShapeItem): void {
+export function labelLayout(it: ShapeItem, ctx?: CanvasRenderingContext2D) {
   const lb = it.label as NonNullable<ShapeItem['label']>;
   const inset = it.kind === 'diamond' ? 0.25 : it.kind === 'ellipse' ? 0.15 : 0.06;
   const tmp: TextItem = { id: '', type: 'text', x: 0, y: 0, w: it.w * (1 - inset * 2), h: 0, created: 0, text: lb.text, size: lb.size, color: lb.color, font: lb.font ?? 'sans', bold: false, italic: false, align: 'center', autoWidth: false };
-  const L = layoutText(tmp, ctx);
+  return { tmp, L:layoutText(tmp,ctx), inset };
+}
+
+function paintLabel(ctx: CanvasRenderingContext2D, it: ShapeItem): void {
+  const lb=it.label!;
+  const {tmp,L}=labelLayout(it,ctx);
   ctx.save();
   ctx.setLineDash([]);
   ctx.globalAlpha = 1;

@@ -10,7 +10,24 @@
 import type { StrokeDash } from './model';
 import type { MapLayoutId, MapThemeId, MindNode } from '../mindmap/model';
 
-export type TextFont = 'sans' | 'serif' | 'mono' | 'hand';
+// Only installed system fonts. Keep portable fallback stacks for other devices.
+export const SYSTEM_FONTS = {
+  kai: '"Kaiti SC", STKaiti, KaiTi, "Noto Serif CJK SC", serif',
+  song: '"Songti SC", SimSun, "Noto Serif CJK SC", serif',
+  hei: '"Heiti SC", SimHei, "Microsoft YaHei", sans-serif',
+  rounded: '"Yuanti SC", YouYuan, "Arial Rounded MT Bold", sans-serif',
+  arial: 'Arial, Helvetica, sans-serif',
+  times: '"Times New Roman", Times, serif',
+  georgia: 'Georgia, Cambria, serif',
+  verdana: 'Verdana, Geneva, sans-serif',
+  courier: '"Courier New", Courier, monospace',
+  chalk: '"Chalkboard SE", "Comic Sans MS", "Segoe Print", sans-serif',
+} as const;
+export type TextFont = 'sans' | 'serif' | 'mono' | 'hand' | keyof typeof SYSTEM_FONTS;
+export function isTextFont(value: unknown): value is TextFont {
+  return typeof value === 'string' && (['sans', 'serif', 'mono', 'hand'].includes(value) ||
+    Object.prototype.hasOwnProperty.call(SYSTEM_FONTS, value));
+}
 export type TextAlign = 'left' | 'center' | 'right';
 export type ShapeKind = 'cuboid' | 'cylinder' | 'cone' | 'pyramid' | 'rect' | 'roundrect' | 'ellipse' | 'triangle' | 'diamond' | 'polygon' | 'line' | 'arrow' | 'elbow' | 'curve' | 'polyline';
 export const LINE_KINDS: readonly ShapeKind[] = ['line', 'arrow', 'elbow', 'curve', 'polyline'];
@@ -79,7 +96,7 @@ export interface ShapeItem extends ItemBase {
   /** connectors: end points in page units (x, y, w, h are the bounding box of the path). */
   a?: [number, number];
   b?: [number, number];
-  /** curve: quadratic Bézier control point (page units); with c2 the first control point of a cubic. */
+  /** Curve control point, or the user-adjusted middle segment of an elbow. */
   c?: [number, number];
   /** curve: second control point of a cubic Bézier (0.12: U, S and J shapes of the shape pen). */
   c2?: [number, number];
@@ -203,13 +220,37 @@ export function controlFromMid(a: Pt, m: Pt, b: Pt): Pt {
 }
 
 /** Polyline of an elbow connector (horizontal-first orthogonal route). */
-export function elbowPath(a: Pt, b: Pt, verticalFirst = false): Pt[] {
+export function elbowPath(a: Pt, b: Pt, verticalFirst = false, bend?: Pt): Pt[] {
   if (verticalFirst) {
-    const my = (a[1] + b[1]) / 2;
+    const my = bend?.[1] ?? (a[1] + b[1]) / 2;
     return [a, [a[0], my], [b[0], my], b];
   }
-  const mx = (a[0] + b[0]) / 2;
+  const mx = bend?.[0] ?? (a[0] + b[0]) / 2;
   return [a, [mx, a[1]], [mx, b[1]], b];
+}
+
+export function connectorHandle(it: ShapeItem & { a: Pt; b: Pt }): Pt | null {
+  if (it.kind === 'polyline' && it.pts?.length) return null; // already has vertex handles
+  if (it.kind === 'curve' && it.c) return curveMidOf({ a: it.a, b: it.b, c: it.c, c2: it.c2 });
+  const mid: Pt = [(it.a[0] + it.b[0]) / 2, (it.a[1] + it.b[1]) / 2];
+  if (it.kind === 'elbow' && it.c) {
+    const axis = it.vfirst ? 1 : 0;
+    mid[axis] = it.c[axis];
+  }
+  return mid;
+}
+
+export function bendConnector(it: ShapeItem & { a: Pt; b: Pt }, point: Pt): ShapeItem {
+  if (it.kind === 'elbow') {
+    const c = connectorHandle(it)!;
+    const axis = it.vfirst ? 1 : 0;
+    c[axis] = point[axis];
+    return fitConnector({ ...it, c });
+  }
+  const next: ShapeItem = { ...it, kind: 'curve', arrowEnd: arrowEnds(it).end, c: controlFromMid(it.a, point, it.b) };
+  delete next.c2;
+  delete next.pts;
+  return fitConnector(next);
 }
 
 function polyPts(it: ShapeItem & { a: Pt; b: Pt }): Pt[] {
@@ -222,7 +263,7 @@ function polyPts(it: ShapeItem & { a: Pt; b: Pt }): Pt[] {
 
 /** The connector's path as a polyline (curves are sampled with `n` segments). */
 export function connectorPoints(it: ShapeItem & { a: Pt; b: Pt }, n = 32): Pt[] {
-  if (it.kind === 'elbow') return elbowPath(it.a, it.b, it.vfirst === true);
+  if (it.kind === 'elbow') return elbowPath(it.a, it.b, it.vfirst === true, it.c);
   if (it.kind === 'polyline') return polyPts(it);
   if (it.kind === 'curve' && it.c) {
     const out: Pt[] = [];
@@ -365,7 +406,7 @@ export function resolveConnectors(items: Item[]): Item[] {
     if (c && it.c2) {
       return fitConnector({ ...it, a, b, c: chordMap(it.a, it.b, a, b, c), c2: chordMap(it.a, it.b, a, b, it.c2) });
     }
-    if (c) {
+    if (c && it.kind === 'curve') {
       const m = curveMid(it.a, c, it.b);
       const off: Pt = [m[0] - (it.a[0] + it.b[0]) / 2, m[1] - (it.a[1] + it.b[1]) / 2];
       c = controlFromMid(a, [(a[0] + b[0]) / 2 + off[0], (a[1] + b[1]) / 2 + off[1]], b);
