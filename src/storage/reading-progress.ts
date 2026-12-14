@@ -89,9 +89,14 @@ export class ReadingProgress {
     return this.flush();
   }
 
+  private deviceId(): string {
+    const id: unknown = this.app.loadLocalStorage('handnote:readingDevice');
+    return typeof id === 'string' && DEVICE.test(id) ? id : '';
+  }
+
   private async newest(docId: string, remoteOnly: boolean): Promise<Mark | undefined> {
     const vault = this.app.vault;
-    const own = remoteOnly ? 'reading-' + this.app.loadLocalStorage('handnote:readingDevice') + '.json' : '';
+    const own = remoteOnly ? 'reading-' + this.deviceId() + '.json' : '';
     const files = vault.getFolderByPath(FOLDER)?.children.filter(f => f.name !== own && FILE.test(f.name)).slice(0, 24) ?? [];
     const results = await Promise.all(files.map(async f => {
       try {
@@ -197,8 +202,8 @@ export class ReadingProgress {
     this.pending.clear();
     this.writing = this.writing.then(async () => {
       if (epoch !== this.epoch) return;
-      let device: unknown = this.app.loadLocalStorage('handnote:readingDevice');
-      if (typeof device !== 'string' || !DEVICE.test(device)) {
+      let device = this.deviceId();
+      if (!device) {
         device = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
         this.app.saveLocalStorage('handnote:readingDevice', device);
       }

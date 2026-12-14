@@ -57,6 +57,22 @@ test('Reading: default preserves old device camera, opt-out and boards never acc
   assert.deepEqual(a.stats(), { warnings: 0, reads: 0, writes: 0 });
 });
 
+test('Reading: a malformed local device ID is replaced once and only a safe filename is used', async () => {
+  const a = device();
+  a.local.set('handnote:readingDevice', ['../other']);
+  a.progress.configure(true, true);
+  const note = await a.open();
+  note.move(pos(2));
+  await a.progress.flush();
+  const id = a.local.get('handnote:readingDevice');
+  assert.equal(typeof id, 'string');
+  assert.match(String(id), /^[a-f0-9]{32}$/);
+  note.move(pos(3));
+  await a.progress.flush();
+  assert.deepEqual([...a.files.keys()], ['HandNote Sync/reading-' + String(id) + '.json']);
+  assert.equal(a.stats().writes, 2);
+});
+
 test('Reading: two-way page handoff, independent zoom, delayed offline sync, rename and no note content', async t => {
   let now = 1000;
   t.mock.method(Date, 'now', () => ++now);
