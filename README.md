@@ -308,7 +308,9 @@ Bugs and ideas: [GitHub issues](https://github.com/Pilgrimagecoding/obsidian-han
 
 ## Support HandNote
 
-HandNote is independently maintained. If it helps you study, work or think, you can buy the developer a coffee when a verified funding page is available. Support is entirely voluntary and never affects access to features. Bug reports, translations and code contributions are just as welcome.
+HandNote is independently maintained. [HandNote on Afdian](https://ifdian.net/a/handnote) is the project's official creator page. Afdian has not yet verified the profile, so visitors may see “Unverified creator”. Please wait for verification before contributing financially.
+
+Sponsorship is entirely voluntary and helps fund development, device testing and maintenance. All plugin features are available regardless of sponsorship. Bug reports, translations and code contributions are just as welcome.
 
 ## Licence
 
