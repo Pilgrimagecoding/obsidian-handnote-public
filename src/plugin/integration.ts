@@ -5,7 +5,7 @@ import { hasControlChar, readCheck, registrationPrefix, setupCheck, type CheckFS
 import { desktopSystem, inspectEnvironment, runtimeReport, verifyListing, type ProbeFS } from './integration-checks';
 
 declare const require: (name: 'fs') => { promises: ProbeFS & CheckFS };
-const version = '0.2.0';
+const version = '0.3.0';
 const pkg = 'handnote-mcp@' + version;
 const tr = (zh: string, en: string) => currentLanguage() === 'zh' ? zh : en;
 
@@ -169,6 +169,17 @@ export function integrationSettings(parent: HTMLElement, app: App, plugin: HandN
   const client = options('client',tr('AI 客户端','AI client'),clients);
   const access = options('access',tr('访问权限','Access'),{read:tr('只读','Read only'),write:tr('读取、创建及追加批注','Read, create and append'),edit:tr('读取与受控编辑','Read and edit selected objects')});
   const accessInfo = el.createEl('p',{cls:'hn-ai-access-info'});
+  const liveLabel = el.createEl('label',{cls:'hn-ai-live'});
+  const live = liveLabel.createEl('input',{type:'checkbox'});
+  live.checked = plugin.liveAccess.enabled;
+  liveLabel.createSpan({text:tr('在本机允许与打开的手记协作','Enable collaboration on open notes on this computer')});
+  el.createEl('p',{cls:'hn-ai-access-info',text:tr(
+    '默认关闭。开启后，HandNote 在知识库外监听本机请求。仍需为客户端单独授权写入。关闭只停止打开手记的协作。',
+    'Off by default. HandNote watches a local request folder outside the vault only while enabled. Your client still needs write access. This switch only controls open notes.')});
+  live.onchange = () => {
+    app.saveLocalStorage('handnote:liveAccess', live.checked);
+    plugin.setLiveAccess(live.checked);
+  };
   const policy = options('approval',tr('人机协作 · 已打开手记的写入确认','Collaboration · Confirm additions to open notes'),{
     ask:tr('每次询问（默认）','Always ask (default)'),
     session:tr('本次编辑会话内允许','Allow for this session'),
@@ -218,7 +229,7 @@ export function integrationSettings(parent: HTMLElement, app: App, plugin: HandN
     accessInfo.setText(mode === 'read' ? tr('AI 可以查看手记，不能写入。','The AI can view notes without changing them.') :
       (mode === 'edit' ? tr('允许修改或删除指定对象。','Allows changing or removing selected objects. ') :
         tr('允许创建手记、追加页面和批注。','Allows creating notes and appending pages and annotations. ')) +
-        tr('请先完成同步。下方 npm 0.2.0 需要关闭手记。打开时协作需使用配套新版 MCP。','Finish syncing first. Close the note for npm 0.2.0 below. Live editing requires a matching newer MCP.'));
+        tr('请先完成同步。使用旧版插件时，请先保存并关闭手记。','Finish syncing first. Save and close notes in older plugin versions.'));
     setup.empty();
     test.empty();
     if (!config || !value) { setup.setText(invalid); return; }

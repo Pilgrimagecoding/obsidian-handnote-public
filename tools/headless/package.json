@@ -1,6 +1,6 @@
 {
   "name": "handnote-mcp",
-  "version": "0.3.0-rc.1",
+  "version": "0.3.0",
   "files": [
     "KATEX-FONTS-LICENSE.txt",
     "dist/cli.js",

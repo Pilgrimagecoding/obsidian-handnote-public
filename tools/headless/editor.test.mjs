@@ -69,6 +69,18 @@ try {
  }
  async function run(documents,data) {
  assert.equal(await w.evaluate(()=>app.plugins.plugins.handnote.appendMode),'ask');
+ assert.equal(await w.evaluate(()=>app.plugins.plugins.handnote.liveAccess.enabled),false);
+ await w.evaluate(()=>{app.setting.open()});
+ await delay(250);
+ await w.evaluate(()=>{app.setting.openTabById('handnote')});
+ await delay(480);
+ const settingsPage=ctx.pages().find(x=>x.url()==='about:blank')??w;
+ const setup=settingsPage.locator('details.hn-ai-setup');
+ if(!await setup.evaluate(el=>el.open))await setup.locator('summary').first().click();
+ await setup.locator('.hn-ai-live input').check();
+ assert.equal(await w.evaluate(()=>app.plugins.plugins.handnote.liveAccess.enabled),true);
+ await w.evaluate(()=>{app.setting.close()});
+ await delay(250);
  const setMode=async mode=>{
    await w.evaluate(()=>{app.setting.open()});
    await delay(250);

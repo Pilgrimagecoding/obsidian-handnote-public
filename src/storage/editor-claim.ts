@@ -7,7 +7,12 @@ declare function require(name:'os'):{hostname():string};
 // Pair with tools/headless/safety.ts. An editor announces itself before
 // checking for a writer. The writer announces itself before checking editors.
 // One unique zero-byte marker per view, never a persistent lock on mobile.
-export async function openEditor(adapter: DataAdapter, path: string, receive?:Receive): Promise<() => Promise<void>> {
+export interface LiveAccess {
+  enabled: boolean;
+  listeners: Set<() => void>;
+}
+
+export async function openEditor(adapter: DataAdapter, path: string, receive:Receive, access?:LiveAccess): Promise<() => Promise<void>> {
   const noop = async () => {};
   const native = adapter as DataAdapter & { getFullPath?(p: string): string; getBasePath?():string };
   if (!Platform.isDesktopApp || !native.getFullPath || typeof require !== 'function') return noop;
@@ -46,8 +51,29 @@ export async function openEditor(adapter: DataAdapter, path: string, receive?:Re
       throw new Error('HandNote MCP is saving. Reopen after sync.');
     }
     const vault = native.getBasePath?.();
-    const stop = receive && proc && vault && await import('./editor-inbox')
-      .then(({editorInbox})=>editorInbox(desktop,proc,vault,dir,prefix,machine,session,receive)).catch(()=>undefined);
-    return async()=>{ try { if(stop) await stop(); } finally { await release(); } };
+    // Retain the open marker even when live editing is off. A writer must
+    // never fall back to replacing a file that the editor still owns.
+    if (!proc || !vault || !access) return release;
+    let closed = false;
+    let stop: (() => Promise<void>) | undefined;
+    let pending = Promise.resolve();
+    const refresh = () => {
+      pending = pending.then(async () => {
+        await stop?.();
+        stop = undefined;
+        if (closed || !access.enabled) return;
+        const {editorInbox} = await import('./editor-inbox');
+        if (closed || !access.enabled) return;
+        stop = await editorInbox(desktop,proc,vault,dir,prefix,machine,session,receive);
+      }).catch(noop);
+    };
+    access.listeners.add(refresh);
+    if (access.enabled) refresh();
+    await pending;
+    return async () => {
+      closed = true;
+      access.listeners.delete(refresh);
+      try { await pending; await stop?.(); } finally { await release(); }
+    };
   } catch (error) { await release(); throw error; }
 }

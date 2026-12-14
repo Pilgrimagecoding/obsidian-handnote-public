@@ -72,6 +72,14 @@ export default class HandNotePlugin extends Plugin {
   appendPolicy = new AbortController();
   appendPolicyChanged = 0;
   appendWait = 5000;
+  readonly liveAccess = { enabled: false, listeners: new Set<() => void>() };
+
+  setLiveAccess(enabled: boolean): void {
+    if (enabled === this.liveAccess.enabled) return;
+    this.resetAppendGrants();
+    this.liveAccess.enabled = enabled;
+    for (const refresh of this.liveAccess.listeners) refresh();
+  }
 
   resetAppendGrants(mode?: AppendMode): void {
     if (mode) {
@@ -85,6 +93,7 @@ export default class HandNotePlugin extends Plugin {
 
   async onload(): Promise<void> {
     if (Platform.isDesktopApp) {
+      this.liveAccess.enabled = this.app.loadLocalStorage('handnote:liveAccess') === true;
       const wait:unknown = this.app.loadLocalStorage('handnote:appendWait');
       if (wait===0 || wait===5000 || wait===15000) this.appendWait = wait;
       const mode:unknown = this.app.loadLocalStorage('handnote:appendApproval');
@@ -388,6 +397,7 @@ export default class HandNotePlugin extends Plugin {
   }
 
   onunload(): void {
+    this.setLiveAccess(false);
     this.appendPolicy.abort();
     for (const v of this.views()) void v.flush();
     void this.mdInk?.flushAll();

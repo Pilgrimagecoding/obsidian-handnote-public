@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { localMac, lifetime, localFolder, requestLimit, type Append, type Request } from '../../src/storage/local-append';
 import { check, NoteError } from './vault';
 
-const fallback='This editor cannot accept a live append. Save and close the note, finish sync and reread before retrying.';
+const fallback='Enable collaboration on open notes in HandNote 0.13.0 or later and use MCP 0.3.0. This editor cannot accept a live edit. Save and close the note, finish sync and reread before retrying.';
 
 // The marker is never a grant. Require a live private local inbox and a matching
 // one-shot answer. Only the editor can commit. Never fall through to rename.

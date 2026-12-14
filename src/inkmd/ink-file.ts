@@ -1,7 +1,7 @@
 import { confirmChange, proposal } from '../plugin/live-change';
 import { shaText, waitForInput, type Receive, type Outcome } from '../storage/local-append';
 import { mergeRecords } from '../storage/merge-records';
-import { openEditor } from '../storage/editor-claim';
+import { openEditor, type LiveAccess } from '../storage/editor-claim';
 import { Notice, TFile, type App } from 'obsidian';
 import { NotebookStrokeCache, parseDocument, serializeDocument } from '../document/codec';
 import { createDocument, defaultBackground, type HandNoteDocument } from '../document/model';
@@ -17,6 +17,7 @@ import { ownsAnnotation, annotationHasInk } from './auto-open';
 export type InkStatus = 'saved' | 'dirty' | 'saving' | 'error' | 'readonly';
 
 export interface InkFileHooks {
+  liveAccess?: LiveAccess;
   live?:()=>{ signal:AbortSignal; changed:number; wait:number; host:HTMLElement;
     ready:()=>boolean; text:()=>string; adopt: (items:HandNoteDocument['pages'][number]['items'])=>void }|null;
   status(s: InkStatus): void;
@@ -79,7 +80,7 @@ export class InkFileStore {
     try {
       const adapter = this.app.vault.adapter;
       if (onlyWithInk && !await adapter.exists(this.path)) return null;
-      release = await openEditor(adapter, this.path,this.receive(this.path));
+      release = await openEditor(adapter, this.path,this.receive(this.path),this.hooks.liveAccess);
     } catch {
       if (!onlyWithInk) new Notice(t('mdInkUnreadable'), 8000);
       return null;
@@ -277,7 +278,7 @@ export class InkFileStore {
   moved(mdPath: string, path: string): void {
     this.mdPath = mdPath;
     this.path = path;
-    void openEditor(this.app.vault.adapter, path,this.receive(path)).then(async release => {
+    void openEditor(this.app.vault.adapter, path,this.receive(path),this.hooks.liveAccess).then(async release => {
       if (this.disposed || this.path !== path) return release();
       const old = this.releaseEditor;
       this.releaseEditor = release;

@@ -1,9 +1,9 @@
 {
   "id": "handnote",
   "name": "HandNote",
-  "version": "0.12.10",
+  "version": "0.13.0",
   "minAppVersion": "1.11.4",
-  "description": "Write by hand on iPad with Apple Pencil, touch or mouse, convert handwriting to text on your device, and annotate Markdown notes, PDF, Word, PowerPoint and Excel files in your vault.",
+  "description": "Write by hand, annotate PDF, Office and Markdown documents, and collaborate with AI on native notes through optional MCP tools.",
   "author": "Yanzhe Shao",
   "authorUrl": "https://github.com/Pilgrimagecoding",
   "isDesktopOnly": false

@@ -1,20 +1,24 @@
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Pilgrimagecoding/obsidian-handnote-public/HEAD/assets/branding/hero-zh-dark.png">
-  <img src="assets/branding/hero-zh-light.png" alt="HandNote：手写笔记，就在你的仓库里。Obsidian 的手写笔记本页面，Apple Pencil、手指和鼠标都能写。右侧是一张真实截图：一页课堂手写笔记和向量草图，其中四个手写汉字被套索圈选并转换成了文字。">
-</picture>
+# HandNote — AI-Native Handwriting for Obsidian
 
-**HandNote** 是 [Obsidian](https://obsidian.md) 的手写笔记插件，主要为 iPad 和 Apple Pencil 设计，也支持手指、鼠标和数位板。在笔记本页面上手写，用套索选择，在本机把手写转换成可编辑的文字，直接在 Markdown 笔记上手写，还可以导入 PDF、Word、PowerPoint、Excel 并手写批注。每一页都是你仓库（Vault）里的一个普通 `.handnote` 文件。免费开源（MIT 许可）。
+**面向 AI 时代的原生手写知识系统**
+
+自然书写，深入思考，共同创造。
+
+Open-source · Local-first · Agent-first · Model-agnostic
+
+在 iPad、Android 平板或电脑上自然书写，用 Apple Pencil、触控笔、数位板、手指或鼠标批注文档。原始笔迹保存在 Obsidian 仓库的 `.handnote` 文件中。需要时，再让你选择的 AI 阅读手记、检查推导或补充可编辑的批注。
+
+**日常手写独立可用，无需 AI、MCP、Node.js 或 Chromium。**
 
 **[从 Obsidian 社区插件目录安装](https://community.obsidian.md/plugins/handnote)** ·
 [版本发布](https://github.com/Pilgrimagecoding/obsidian-handnote-public/releases) ·
 **[中文教程](docs/zh-CN/README.md)** ·
 [English](README.md)
 
-## 桌面 AI 集成
-
-[连接说明和恢复步骤](docs/ai-integration/MCP_GUIDE.md)。默认只读。需自行执行终端指令，npx 首次运行可能联网下载依赖。插件不会代为安装、更新或启动 MCP。外部 AI 客户端可能向服务商发送笔记文字、图像和元数据。稳定版 0.2.0 写入前须先同步并关闭笔记。打开状态下协作需要配套新版。
-
-打开桌面手记会在旁边创建临时标记，并可能在库外监听当前编辑视图的本机请求目录。密钥、临时请求和恢复副本应放在不参与同步的私有位置。详见[隐私说明](PRIVACY.md)。移动端不启动桌面监听。
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Pilgrimagecoding/obsidian-handnote-public/HEAD/assets/branding/hero-zh-dark.png">
+  <img src="assets/branding/hero-zh-light.png" alt="HandNote：手写笔记，就在你的仓库里。Obsidian 的手写笔记本页面，Apple Pencil、手指和鼠标都能写。右侧是一张真实截图：一页课堂手写笔记和向量草图，其中四个手写汉字被套索圈选并转换成了文字。">
+</picture>
 
 ## 一分钟了解
 
@@ -34,12 +38,6 @@ iPad 片段：用 Apple Pencil 实拍的 HandNote 0.8.1。桌面片段：已发�
 
 ![Obsidian 中的一页课堂手写笔记：标题、小标题、两个公式、中英文各两行和一个向量草图，上方是打开的笔工具栏](assets/screenshots/desktop/01-handwriting.png)
 
-## 套索圈选，转换为文字
-
-用套索圈住手写内容，点「转换 → 文字」。笔迹在原位被替换成可编辑的文字（中文和英文），一步即可撤销；不确定的字会给出候选，也可以「还原笔迹」。识别**在本机运行**：运行库内置在插件中，文字模型只在你要求时下载一次（[详情](#本机识别与模型下载)）。
-
-![四个手写汉字被套索圈住并转换成文字，下方的条上显示候选字和「还原笔迹」](assets/screenshots/desktop/02-convert-to-text.png)
-
 ## 批注 PDF、Word、PowerPoint 和 Excel
 
 「导入文档…」（命令面板或编辑器菜单），或在文件列表里对文件右键 →「在 HandNote 中批注」。文档的每一页都会变成同样大小的 HandNote 页面，可以像普通页面一样书写。
@@ -58,6 +56,20 @@ iPad 片段：用 Apple Pencil 实拍的 HandNote 0.8.1。桌面片段：已发�
 0.12.1 新增：在任意 Markdown 笔记右上角点 HandNote 笔尖图标，就能直接在 Obsidian 的编辑器里，用和 HandNote 笔记一样的钢笔、荧光笔、形状笔、橡皮、套索、文本框、图片和形状写批注。笔记仍然可以编辑：Apple Pencil 只写字，手指点一下正文就能在那里打字。可以左右拖到页边，缩放 50%–800%，每个大小下正文都重新排版、保持清晰。
 
 批注跟着文字走：上面加行、删行时，笔迹、文本框、图片跟着所在的行移动；荧光笔跟着它划过的字。批注保存在正文旁边的 `笔记名.md.handnote`，**`.md` 文件不会被改动**，已有批注仍兼容。可以把正文和批注一起导出为 PDF、PNG 或 SVG。成组笔迹共用一个文字锚点，连续写下且位置相近的笔迹可自动成组（设置中可关闭），套索移动后撤销／重做仍恢复对应位置。[0.12.6 更新说明](docs/release-notes/0.12.6.md)。
+
+## 让 AI 阅读原生手记
+
+例如，请支持视觉输入的 AI 检查一页推导。它可以先看整页，直接读取已有文字和 LaTeX，再从原始笔迹高清重绘看不清的区域。可以让它标注页码、保留不确定的符号，结合 PDF 原文或 Markdown 对应段落解释批注。支持并发请求和小批量阅读。
+
+AI 还可以用可编辑的公式、文本框、图形和思维导图整理知识。它可以测量换行后的文本，检查对象边界，结合预览调整排版。
+
+<img src="assets/screenshots/desktop/08-mcp-layout.png" width="490" alt="HandNote MCP 渲染的原生学习笔记，含公式、流程图和思维导图">
+
+## 人机共同编辑
+
+下图是桌面端的真实演示。AI 在 PDF 题目和手写答案旁提议补充解题公式。你可以在打开的手记里核对并允许这次操作，继续书写、编辑新增对象，也可以撤销。
+
+![在 Obsidian 中确认公式批注](assets/screenshots/desktop/09-live-pdf.png)
 
 ## 笔记之间的链接与手机界面
 
@@ -99,6 +111,20 @@ iPad 片段：用 Apple Pencil 实拍的 HandNote 0.8.1。桌面片段：已发�
 
 手动安装：从[最新版本](https://github.com/Pilgrimagecoding/obsidian-handnote-public/releases/latest)下载 `main.js`、`manifest.json`、`styles.css`，放进 `<仓库>/.obsidian/plugins/handnote/`，然后启用 HandNote。每个文件的 SHA-256 写在版本说明里，版本还附有 GitHub 构建来源证明（attestation）。
 
+## 可选的 AI 集成
+
+1. 在「设置 → HandNote → AI 集成」选择已同步的独立目录和客户端，从只读开始。单独运行 MCP 需要 Node.js 22.13+（22 LTS 或 24+）、npm 10+ 及启用沙箱的 Chrome 或 Chromium。
+2. 复制配置。自行执行终端命令，或把 JSON 中的 HandNote 条目合并到客户端配置。重启客户端后让它列出手记。客户端通过 npx 按需下载 `handnote-mcp@0.3.0`。插件不会代装或更新依赖、启动 Agent 或开放监听端口。外部 AI 服务商可能接收请求的图像、文字和元数据，也可能收费。
+3. 创建和追加需明确授予 `--write`，受控编辑需 `--write --edit`。如要对当前电脑上单个视图中已保存的手记协作，还要主动开启「在本机启用已打开手记的协作」。此开关默认关闭，不能授予客户端写权限。
+
+<img src="assets/screenshots/desktop/10-ai-integration.png" width="520" alt="桌面设置中开启协作，客户端仍为只读">
+
+追加默认每次询问。也可以在一篇手记首次确认后允许本次会话继续追加，或自动允许此电脑上对此库有写权限的所有本地客户端追加。打开时修改或删除已有对象仍需确认，Markdown 追加须有唯一锚点并单独确认。原始自由笔迹受保护。
+
+写入前先保存并完成同步。本机锁看不到其他设备尚未同步的修改。遇到修订变化先重读。搭配旧版本写入前关闭所有副本。支持无界面 Linux 与 Docker。详见[配置与恢复说明](docs/ai-integration/MCP_GUIDE.md)和[部署文档](tools/headless/README.md)。
+
+桌面视图在文件旁创建临时占用标记。只有开启协作时才监听库外本机请求目录。签名密钥、请求和有界恢复备份应保存在不参与同步的私有位置。移动端不会启动此监听。详见[隐私说明](PRIVACY.md)。
+
 ## 平台支持
 
 | 平台 | 状态 |
@@ -108,6 +134,9 @@ iPad 片段：用 Apple Pencil 实拍的 HandNote 0.8.1。桌面片段：已发�
 | iPhone / Android | 没有使用桌面专用接口，理论上可用，但未测试 |
 
 需要 Obsidian 1.11.4 或更高版本。iPad / iPhone 上的本机识别需要 iPadOS / iOS 16.4 或更高版本。
+
+
+此版本尚待 iPad、Android 和 macOS 真机复验。
 
 ## 快速回答
 
@@ -133,6 +162,12 @@ iPad 片段：用 Apple Pencil 实拍的 HandNote 0.8.1。桌面片段：已发�
 | 粘贴 / 在此添加 | — | 长按页面 | 右键、Ctrl+V |
 
 </details>
+
+## 套索圈选，转换为文字
+
+用套索圈住手写内容，点「转换 → 文字」。笔迹在原位被替换成可编辑的文字（中文和英文），一步即可撤销；不确定的字会给出候选，也可以「还原笔迹」。识别**在本机运行**：运行库内置在插件中，文字模型只在你要求时下载一次（[详情](#本机识别与模型下载)）。
+
+![四个手写汉字被套索圈住并转换成文字，下方的条上显示候选字和「还原笔迹」](assets/screenshots/desktop/02-convert-to-text.png)
 
 ## 本机识别与模型下载
 
@@ -181,6 +216,10 @@ iPad 片段：用 Apple Pencil 实拍的 HandNote 0.8.1。桌面片段：已发�
 ## 反馈
 
 问题和建议：[GitHub Issues](https://github.com/Pilgrimagecoding/obsidian-handnote-public/issues)（请不要附上私人笔记或密钥）。安全问题：见 [SECURITY.md](SECURITY.md)。
+
+## 支持 HandNote
+
+HandNote 由独立开发者持续维护。如果它帮助到了你的学习、工作或思考，欢迎在赞助渠道开放后请开发者喝一杯咖啡。赞助完全自愿，不影响任何现有功能。反馈问题、改进翻译和贡献代码同样重要。
 
 ## 许可
 

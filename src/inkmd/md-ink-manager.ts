@@ -268,7 +268,8 @@ export class MdInkManager {
     let layer: MdInkLayer | null = null;
     const plugin = this.plugin;
     const store = new InkFileStore(plugin.app, plugin.recovery, () => plugin.settings.deviceId, file.path, {
-      live:()=>layer && !other ? {
+      liveAccess: plugin.liveAccess,
+      live:()=>plugin.liveAccess.enabled && layer && !other ? {
         signal:plugin.appendPolicy.signal,changed:plugin.appendPolicyChanged,wait:plugin.appendWait,
         host:md.contentEl, text:()=>ev.state.doc.toString(),
         ready:()=>!!layer?.readyForAddition && md.file===file && this.editorViewOf(md)===ev &&

@@ -40,9 +40,9 @@ test('setup escapes Unicode, spaces and shell punctuation',()=>{
   const v="X:\\课程 O'Brien\\$abc & 笔记";
   const config=JSON.parse(connection(true,'desktop',v,'edit')).mcpServers.handnote;
   assert.equal(config.command,'npx.cmd');
-  assert.deepEqual(config.args,['-y','handnote-mcp@0.2.0','--vault64',Buffer.from(v).toString('base64url'),'--write','--edit']);
+  assert.deepEqual(config.args,['-y','handnote-mcp@0.3.0','--vault64',Buffer.from(v).toString('base64url'),'--write','--edit']);
   assert.match(connection(false,'code',"/a'b",'write'),/'"'"'/);
-  assert.match(connection(true,'codex','X:\\课程 笔记','read'),/npx.cmd -y handnote-mcp@0\.2\.0 --vault 'X:\\课程 笔记'$/);
+  assert.match(connection(true,'codex','X:\\课程 笔记','read'),/npx.cmd -y handnote-mcp@0\.3\.0 --vault 'X:\\课程 笔记'$/);
   assert.equal(connection(false,'codex','/bad\nname','read'),undefined);
 });
 test('write scopes, conflict and original protections',async()=>{

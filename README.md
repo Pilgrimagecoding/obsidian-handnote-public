@@ -1,18 +1,22 @@
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Pilgrimagecoding/obsidian-handnote-public/HEAD/assets/branding/hero-dark.png">
-  <img src="assets/branding/hero-light.png" alt="HandNote — Your handwriting, inside your vault. Handwritten notebook pages for Obsidian with Apple Pencil, touch and mouse. Beside the text, a real screenshot: a lecture page with handwritten notes and a vector sketch; four handwritten Chinese characters are selected with the lasso and converted to text.">
-</picture>
+# HandNote — AI-Native Handwriting for Obsidian
 
-**HandNote** is an [Obsidian](https://obsidian.md) community plugin for handwritten notes, made
-first for the iPad and Apple Pencil (a finger, a mouse or a pen tablet work too). Write in notebook
-pages, select with a lasso, convert handwriting to editable text on your device, write directly on
-your Markdown notes, and annotate PDF, Word, PowerPoint and Excel files by hand. Every page is a plain
-`.handnote` file in your vault. Free and open source (MIT).
+**Write naturally. Think deeply. Create together.**
+
+Open-source · Local-first · Agent-first · Model-agnostic
+
+Write on iPad, Android tablets and desktop with Apple Pencil, a stylus, pen tablet, touch or mouse. Annotate documents and keep the original ink in `.handnote` files in your Obsidian vault. When you choose, invite an AI agent to read your notes, check a calculation or add an editable explanation.
+
+**Handwriting works on its own. No AI, MCP, Node.js or Chromium required.**
 
 **[Install from the Obsidian community directory](https://community.obsidian.md/plugins/handnote)** ·
 [Releases](https://github.com/Pilgrimagecoding/obsidian-handnote-public/releases) ·
 [FAQ](FAQ.md) ·
 [中文说明](README.zh-CN.md) · [中文教程](docs/zh-CN/README.md)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Pilgrimagecoding/obsidian-handnote-public/HEAD/assets/branding/hero-dark.png">
+  <img src="assets/branding/hero-light.png" alt="HandNote — Your handwriting, inside your vault. Handwritten notebook pages for Obsidian with Apple Pencil, touch and mouse. Beside the text, a real screenshot: a lecture page with handwritten notes and a vector sketch; four handwritten Chinese characters are selected with the lasso and converted to text.">
+</picture>
 
 ## One-minute tour
 
@@ -38,15 +42,6 @@ shape. The shape toolbar also offers cuboids, cylinders, cones and square pyrami
 [What's new in 0.12.7](docs/release-notes/0.12.7.md).
 
 ![A handwritten lecture page in Obsidian: title, heading, two equations, Chinese and English lines and a vector sketch, with the pen toolbar open](assets/screenshots/desktop/01-handwriting.png)
-
-## Lasso, then convert to text
-
-Draw a loop around handwriting and choose **Convert → Text**. The ink is replaced in place by
-editable text (Chinese and English), in one undo step, with candidates for uncertain characters and
-a **Restore ink** button. Recognition runs **on your device**: the runtime is built into the
-plugin, and the text models are downloaded once, when you ask ([details](#on-device-recognition-and-model-downloads)).
-
-![Four handwritten Chinese characters selected with a lasso loop and converted to text; a bar below shows the candidate characters and Restore ink](assets/screenshots/desktop/02-convert-to-text.png)
 
 ## Annotate PDF, Word, PowerPoint and Excel
 
@@ -83,6 +78,20 @@ Use the More menu to export Markdown and ink together as PDF, PNG or SVG, or to 
 mode. The title-bar HandNote icon also toggles it. iPad zoom and inline SVG embed previews keep
 text and ink sharp. Grouped ink shares one line anchor; nearby strokes written in quick succession
 can group automatically (optional in settings). [What's new in 0.12.6](docs/release-notes/0.12.6.md).
+
+## Read native ink with an AI agent
+
+Ask a vision-capable agent to check a derivation. It can read the original LaTeX, examine a whole page, then redraw a small region from its strokes. Ask it to cite the page and flag unclear symbols. It can compare your notes with an imported PDF or follow an annotation to its Markdown paragraph. Reading supports concurrent requests and small batches.
+
+The agent can also build a study page from editable formulas, text, shapes and mind maps. It can measure wrapped text, inspect layout bounds and preview the result.
+
+<img src="assets/screenshots/desktop/08-mcp-layout.png" width="490" alt="Native study page with equations, a flowchart and a mind map rendered by HandNote MCP">
+
+## Human–AI collaboration
+
+Here an agent proposes a worked solution beside a handwritten answer in a PDF notebook. Review the proposed addition in the open desktop editor. You can keep reading, edit the new objects and undo the change.
+
+![Reviewing a local formula addition in Obsidian](assets/screenshots/desktop/09-live-pdf.png)
 
 ## Link your notes
 
@@ -148,6 +157,18 @@ Manual install: copy `main.js`, `manifest.json` and `styles.css` from the
 `<vault>/.obsidian/plugins/handnote/` and enable HandNote. The SHA-256 of each file is in the
 release notes, and releases carry GitHub build-provenance attestations.
 
+## Optional AI integration
+
+1. In **Settings → HandNote → AI integration**, choose a dedicated, fully synced folder and client. Start read-only. For the separate server use Node.js 22.13+ (22 LTS or 24+), npm 10+ and sandboxed Chrome or Chromium.
+2. Copy the client configuration. Run a terminal command yourself or merge the JSON entry into your client, then restart it and ask it to list notes. Your client can download `handnote-mcp@0.3.0` via npx. The plugin never installs or updates dependencies, launches an agent or opens a listening port. External AI services may receive requested images, text and metadata and may charge fees.
+3. To create and append, explicitly grant `--write`. For controlled edits grant `--write --edit`. To work on a saved note open in a single desktop view, also **enable collaboration on this computer**. This switch is off by default. It cannot grant write access.
+
+<img src="assets/screenshots/desktop/10-ai-integration.png" width="520" alt="AI integration with read-only access and optional open-note collaboration enabled">
+
+**Always ask** is the default. You can approve additions for one open note session after its first confirmation, or automatically allow supported additions from all local write-enabled clients for this vault. Open-view edits and deletions still require confirmation. Markdown additions require a unique existing anchor and confirmation. Existing freehand strokes are protected.
+
+Save and finish syncing first. Local locks cannot see remote edits that have not synced. If the note changes, reread before retrying. Close all copies before writing with older versions. The server supports headless Linux and Docker. See the [MCP documentation](tools/headless/README.md) for limits and recovery.
+
 ## Platforms
 
 | Platform | Status |
@@ -158,6 +179,9 @@ release notes, and releases carry GitHub build-provenance attestations.
 
 Requires Obsidian 1.11.4 or newer. On-device recognition on iPad / iPhone needs iPadOS / iOS 16.4
 or newer.
+
+
+Physical iPad, Android and macOS checks of this build are pending.
 
 ## Quick answers
 
@@ -191,6 +215,15 @@ or newer.
 | Paste / add here | — | long-press the page | right-click, Ctrl+V |
 
 </details>
+
+## Lasso, then convert to text
+
+Draw a loop around handwriting and choose **Convert → Text**. The ink is replaced in place by
+editable text (Chinese and English), in one undo step, with candidates for uncertain characters and
+a **Restore ink** button. Recognition runs **on your device**: the runtime is built into the
+plugin, and the text models are downloaded once, when you ask ([details](#on-device-recognition-and-model-downloads)).
+
+![Four handwritten Chinese characters selected with a lasso loop and converted to text; a bar below shows the candidate characters and Restore ink](assets/screenshots/desktop/02-convert-to-text.png)
 
 ## On-device recognition and model downloads
 
@@ -235,15 +268,9 @@ Nothing is sent anywhere unless you set it up yourself:
 
 Keys are kept in Obsidian's secret storage, never in settings files or notes.
 
-## Optional desktop AI integration
-
-HandNote can work with a separately configured local stdio MCP server. In settings, choose a dedicated, synced folder. Access defaults to read-only. The plugin does not install dependencies, update them, run the command or open a network listener. Running the generated command yourself may download the pinned package with npx. An external AI client may send requested text, images and metadata to its provider.
-
-The setup command keeps the stable 0.2.0 server. Save, sync and close all copies before using its write mode. Editing an open note needs a matching newer server. The server requires an explicit `--write` flag for additions and `--write --edit` for controlled changes to existing objects. Open-view changes to existing objects and Markdown additions require confirmation. Automatic approval is limited to additions in supported notebooks. Existing freehand strokes are protected. Local locks cannot detect unsynced remote edits.
-
 ## Privacy
 
-Desktop views use guarded Node file APIs for temporary markers beside open notes and a local per-view watcher outside the vault under `%LOCALAPPDATA%/HandNote/mcp-live-v2` or `~/.local/state/HandNote/mcp-live-v2`. This can start when a note opens, even without an agent connected. Keep that directory and recovery copies private and outside sync. See the [setup and recovery guide](docs/ai-integration/MCP_GUIDE.md), [server documentation](tools/headless/README.md) and [dependency inventory](docs/ai-integration/DEPENDENCIES.md).
+Desktop views use guarded Node file APIs for temporary markers beside open notes and a local per-view watcher outside the vault under `%LOCALAPPDATA%/HandNote/mcp-live-v2` or `~/.local/state/HandNote/mcp-live-v2`. Markers protect open files. The watcher starts only after you opt in on this computer and never runs on mobile. Keep that directory and recovery copies private and outside sync. See the [setup and recovery guide](docs/ai-integration/MCP_GUIDE.md), [server documentation](tools/headless/README.md) and [dependency inventory](docs/ai-integration/DEPENDENCIES.md).
 
 No telemetry, no analytics, no account, no server of its own. Every network request — service,
 purpose, data sent, cost, offline behaviour — is listed in [PRIVACY.md](PRIVACY.md).
@@ -278,6 +305,10 @@ More answers: [FAQ.md](FAQ.md).
 
 Bugs and ideas: [GitHub issues](https://github.com/Pilgrimagecoding/obsidian-handnote-public/issues)
 (please do not attach private notes or keys). Security problems: [SECURITY.md](SECURITY.md).
+
+## Support HandNote
+
+HandNote is independently maintained. If it helps you study, work or think, you can buy the developer a coffee when a verified funding page is available. Support is entirely voluntary and never affects access to features. Bug reports, translations and code contributions are just as welcome.
 
 ## Licence
 

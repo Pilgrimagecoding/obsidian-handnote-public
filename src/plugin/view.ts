@@ -90,7 +90,7 @@ export class HandNoteView extends FileView {
         if (this.file && f === this.file) {
           this.appendGrant = undefined;
           const token = this.loadToken;
-          void openEditor(this.app.vault.adapter, f.path, this.offerAppend(token,f.path)).then(async release => {
+          void openEditor(this.app.vault.adapter, f.path, this.offerAppend(token,f.path),this.plugin.liveAccess).then(async release => {
             if (token !== this.loadToken) return release();
             const old = this.releaseEditor;
             this.releaseEditor = release;
@@ -121,7 +121,7 @@ export class HandNoteView extends FileView {
     let text: string;
     try {
       await this.releaseEditor?.();
-      const release = await openEditor(this.app.vault.adapter, file.path, this.offerAppend(token,file.path));
+      const release = await openEditor(this.app.vault.adapter, file.path, this.offerAppend(token,file.path),this.plugin.liveAccess);
       if (token !== this.loadToken) return release();
       this.releaseEditor = release;
       const packages = notePackages(this.app);
@@ -464,7 +464,7 @@ export class HandNoteView extends FileView {
       if(this.observedRace || this.baseText!==base || this.doc!==doc || this.changeSeq!==seq) return {outcome:'changed'};
       return {outcome:'busy'};
     };
-    if(policy.aborted || (request.started??request.expires-lifetime)<=this.plugin.appendPolicyChanged) return {outcome:'policy_changed'};
+    if(!this.plugin.liveAccess.enabled || policy.aborted || (request.started??request.expires-lifetime)<=this.plugin.appendPolicyChanged) return {outcome:'policy_changed'};
     if(!doc || !file || !editor || !base || this.readOnly || this.recovered || doc.annotates ||
       this.observedRace || this.reviewingRecovery) return failure();
     // Never flush a live stroke or a text editor. Let normal autosave run. A

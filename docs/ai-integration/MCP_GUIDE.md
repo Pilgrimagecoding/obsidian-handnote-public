@@ -1,8 +1,8 @@
-# HandNote MCP 0.2.0 使用说明
+# HandNote MCP 0.3.0 使用说明
 
 ## 从桌面设置连接
 
-请先核对 npm 发布者为 `vespershao`。版本固定为 `handnote-mcp@0.2.0`，不要运行陌生同名包。
+请先核对 npm 发布者为 `vespershao`。版本固定为 `handnote-mcp@0.3.0`，不要运行陌生同名包。
 
 1. 在电脑端打开「设置 → HandNote → AI 集成」，选择本地知识库或测试目录。设置页识别 Windows（PowerShell）、macOS（zsh）和 Linux（bash），自动选择命令和路径写法。点「检测环境」查看文件夹权限、Node.js、npm、npx 和 Chrome 的位置。图形应用和终端的 PATH 可能不同。
 2. 选择客户端和权限，默认只读。仅授权需要的文件夹。更改路径或权限后要重新配置客户端。云端客户端可能把文件名、文字和图像发送给服务商。
@@ -18,14 +18,14 @@
 Windows 仅注册示例
 
 ```powershell
-codex mcp add handnote '--' npx.cmd -y handnote-mcp@0.2.0 --vault "$HOME\Notes"
+codex mcp add handnote '--' npx.cmd -y handnote-mcp@0.3.0 --vault "$HOME\Notes"
 ```
 
 macOS 和 Linux 使用 `npx`。含 shell 特殊字符的 Windows 路径可能显示为 `--vault64`，这是可逆的路径编码，不是加密。卸载时只移除该客户端的 HandNote 条目。移动端照常书写和同步，无需安装。
 
-## 开发版验收说明
+## 桌面协作与权限
 
-以下能力需要配套开发版，npm 的 0.2.0 与已发布的插件不包含这组改动。普通用户仍通过 npm 获取 MCP。
+使用 HandNote 0.13.0 和 MCP 0.3.0。在桌面「AI 集成」主动开启本机协作，默认关闭。旧插件可能无法标记打开状态，搭配旧版组件时请先同步并关闭所有副本。
 
 - 单台电脑、单个编辑视图，已保存的普通手记及内嵌 PDF 页可用 `--write` 追加原生对象。普通手记还能加页。单次请求上限 256 KiB。打开时，已有普通对象的修改和删除需 `--write --edit`，每次须在编辑器核对 ID 和内容后确认。自动和会话授权只涵盖追加，不按标签猜测归属。自由笔迹不允许改删。
 - 打开 Markdown 只支持向已有批注文件的唯一锚点追加，每次确认。先取 `markdownRevision` 和带锚点的对象 ID，传入 `anchorId`。正文、锚点或批注修订变化时先重读。图片、自由笔画的新增、分组对象编辑、外链 PDF、白板等仍需保存并关闭后再按工具权限操作。打开的内嵌 PDF 每次只追加文档记录和目录，单次封装增量上限 16 MiB。累计旧记录过多时拒绝继续写入，请另建手记，勿直接修改封装。
@@ -59,7 +59,7 @@ MCP 恢复副本位于本机 `HandNote/mcp-backups-v1`，基目录依次取 `HAN
 用写入时的路径查找备份。命令输出总字节数及该笔记版本的文件名、哈希、字节数和毫秒时间戳。停止写入和同步，将需要的版本复制成**新文件名**，扩展名改为 `.handnote`，用插件打开确认。清理前先把要保留的版本移到管理目录之外。
 
 ```powershell
-npx.cmd -y handnote-mcp@0.2.0 --vault "$HOME\Notes" --backups --note '数学/演算.handnote'
+npx.cmd -y handnote-mcp@0.3.0 --vault "$HOME\Notes" --backups --note '数学/演算.handnote'
 ```
 
 其他应用不遵循本地锁，最后检查和替换间仍有竞争窗口。平板修改若未同步到本机也无法检测。先保存并关闭同篇笔记，等待同步完成，再允许 AI 编辑。发现冲突时暂停，重读并比较版本，必要时新建单独的 AI 整理手记。
