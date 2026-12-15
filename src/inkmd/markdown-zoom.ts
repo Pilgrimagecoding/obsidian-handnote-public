@@ -154,7 +154,7 @@ export class MarkdownZoom {
       this.center(s, z);
       return true;
     };
-    if (!restore()) requestAnimationFrame(restore);
+    if (!restore()) (this.md.contentEl.ownerDocument.defaultView ?? window).requestAnimationFrame(restore);
   }
 
   private begin(s: Surface): void {

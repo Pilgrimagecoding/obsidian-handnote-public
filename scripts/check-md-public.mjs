@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 const baseline = {
   "src/inkmd/md-ink-layer.ts": "f432cb5e8768bf5d4a8a96a1306c063a20fe6046ad2f2c3cfe4aa8ab26b5cab5",
-  "src/inkmd/markdown-zoom.ts": "a1c4ed2e67f2c47a760e6c2997b8b06a19a01880e97ed40e8508fbd824144571",
+  "src/inkmd/markdown-zoom.ts": "fde5f91ef6d95e579a167d0fb945248758961ebed3a17faca1f0701b329fd82f",
   "src/inkmd/anchor.ts": "44f333d893004dfb9eb4ed3ec4c93ec6e0142663ce1a0cd860eee6392e0f686c",
   "src/input/input-router.ts": "1f474b5f1d1cdb2876ea9b62f6909adc49ea73f8407380a2ee7aca23a1bb4e84"
 };
