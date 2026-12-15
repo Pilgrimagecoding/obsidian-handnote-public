@@ -97,6 +97,7 @@ export class PagesSidebar {
   private menu: HTMLElement | null = null;
   private menuCleanup: (() => void) | null = null;
   private io: IntersectionObserver | null = null;
+  private readonly visibleThumbs = new Set<HTMLElement>();
   private refreshQueued = false;
   private drag: DragState | null = null;
   private autoScroll = 0;
@@ -272,14 +273,17 @@ export class PagesSidebar {
     this.closeMenu();
     const scroll = this.list.scrollTop;
     this.io?.disconnect();
+    this.visibleThumbs.clear();
     this.io =
       typeof IntersectionObserver !== 'undefined'
         ? new IntersectionObserver(
-            (entries) => {
+            (entries, observer) => {
+              if (observer !== this.io) return;
               for (const e of entries) {
-                if (!e.isIntersecting) continue;
-                this.io?.unobserve(e.target);
-                this.fillThumb(e.target as HTMLElement);
+                const box = e.target as HTMLElement;
+                if (!e.isIntersecting) { this.visibleThumbs.delete(box); continue; }
+                this.visibleThumbs.add(box);
+                this.fillThumb(box);
               }
             },
             { root: this.list, rootMargin: '200px' },
@@ -350,13 +354,9 @@ export class PagesSidebar {
     this.refreshQueued = true;
     window.requestAnimationFrame(() => {
       this.refreshQueued = false;
-      const top = this.list.scrollTop - 200;
-      const bottom = this.list.scrollTop + this.list.clientHeight + 200;
-      for (const box of Array.from(this.list.querySelectorAll<HTMLElement>('.hn-ps-cell .hn-ps-box'))) {
-        const cell = box.parentElement as HTMLElement;
-        if (!box.firstElementChild || cell.offsetTop + cell.offsetHeight < top || cell.offsetTop > bottom) continue;
-        this.fillThumb(box);
-      }
+      if (!this.el.isConnected) return;
+      const boxes = this.io ? this.visibleThumbs : this.list.querySelectorAll<HTMLElement>('.hn-ps-cell[data-index] .hn-ps-box');
+      for (const box of boxes) this.fillThumb(box);
     });
   }
 
@@ -388,7 +388,7 @@ export class PagesSidebar {
     const i = Number(cell?.dataset.index);
     if (!Number.isFinite(i)) return;
     const cv = this.m.thumb(i, THUMB_BOX_W - 8, THUMB_BOX_H - 8);
-    if (!cv) return;
+    if (!cv || box.firstElementChild === cv) return;
     cv.classList.add('hn-ps-canvas');
     box.textContent = '';
     box.appendChild(cv);
@@ -837,6 +837,8 @@ export class PagesSidebar {
     this.cancelGesture();
     this.closeMenu();
     this.io?.disconnect();
+    this.io = null;
+    this.visibleThumbs.clear();
     this.el.remove();
   }
 }

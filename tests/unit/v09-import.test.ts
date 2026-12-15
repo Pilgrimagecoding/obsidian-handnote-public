@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { LIMITS, describeBytes, detectFormat, sha256Hex, zipEntries } from '../../src/import/detect';
 import { documentPages, makeSource } from '../../src/import/pages';
-import { openPdf, pdfPageSizes, type PdfJsLib } from '../../src/import/pdf';
+import { openPdf, pdfPageSizes, PdfRenderer, type PdfJsLib } from '../../src/import/pdf';
 import { parseDocument, recoverDocument, requiredVersion, serializeDocument, validateSource } from '../../src/document/codec';
 import { writeCfb } from './ooxml-helpers';
 import { FORMAT_VERSION, createDocument, createPage, defaultBackground, type DocSource, type Page } from '../../src/document/model';
@@ -17,6 +17,7 @@ import {
   docFailure,
   docPageImage,
   ensureDocPage,
+  finishDocZoom,
   onDocLayerReady,
   registerSources,
   SETTLE_MS,
@@ -266,6 +267,80 @@ test('page cache: pinch zooming never drops on-screen pages back to the placehol
   assert.ok(r.calls.length > calls0, 'sharper renderings after the zoom settled');
   const st = docCacheStats();
   assert.ok(st.pixels <= st.budget, JSON.stringify(st));
+  setDocRenderer(null);
+});
+
+test('PDF zoom: stale neighbours do not delay the final raster; reusing it needs no new job', async () => {
+  const r = new FakeRenderer(), s = source({id:'focus'});
+  setDocRenderer(r);
+  setDocCacheBudget(24_000_000);
+  registerSources({focus:s});
+  const pages = documentPages(s, Array(3).fill({width:595,height:842}));
+  for (const p of pages) {
+    await ensureDocPage(p, 2);
+    docPageImage(s.id,p.doc!.n,595,842,2);
+  }
+  for (const p of pages) {
+    finishDocZoom(p,3.2);
+    assert.equal(r.calls.at(-1), 'focus:'+p.doc!.n+':2380x3368');
+    assert.ok(docPageImage(s.id,p.doc!.n,595,842,3.2), 'the previous raster stays visible');
+    await tickMs();
+    assert.equal(docPageImage(s.id,p.doc!.n,595,842,3.2)?.bucket,4);
+    assert.ok(docCacheStats().pixels<=docCacheStats().budget, JSON.stringify(docCacheStats()));
+    finishDocZoom(p,3.2);
+    assert.equal(r.calls.length,3+p.doc!.n);
+  }
+  setDocRenderer(null);
+});
+
+test('PDF zoom: cancellation while opening the page releases it before any canvas allocation', async () => {
+  const ctl = new AbortController();
+  let released = 0, pages = 0;
+  const lib: PdfJsLib = { getDocument: () => ({ promise: Promise.resolve({
+    numPages: 1, destroy() {},
+    async getPage() {
+      pages++;
+      ctl.abort();
+      return {
+        getViewport() { throw Error('must not allocate a viewport'); },
+        render() { throw Error('must not start rendering'); },
+        cleanup() { released++; },
+      };
+    },
+  }) }) };
+  const pdf = new PdfRenderer(async () => lib, async () => new ArrayBuffer(1));
+  try {
+    await assert.rejects(pdf.render(source(), 1, 2380, 3368, ctl.signal), { name: 'AbortError' });
+    await assert.rejects(pdf.render(source(), 1, 2380, 3368, ctl.signal), { name: 'AbortError' });
+    assert.deepEqual({ pages, released }, { pages: 1, released: 1 });
+  } finally {
+    await pdf.dispose();
+  }
+});
+
+test('PDF zoom: superseded refinements are cancelled and the last requested size wins', async () => {
+  const s = source({id:'rezoom'});
+  const [page] = documentPages(s,[{width:595,height:842}]);
+  const widths: number[] = [];
+  let cancelled = 0;
+  setDocRenderer({async render(_src,_n,width,height,signal) {
+    widths.push(width);
+    if (width === 1190) await new Promise<void>((_,reject) => {
+      signal.addEventListener('abort', () => {cancelled++;reject(new DOMException('cancelled','AbortError'));});
+    });
+    return {image:{} as CanvasImageSource,width,height};
+  }});
+  setDocCacheBudget(24_000_000);
+  registerSources({rezoom:s});
+  await ensureDocPage(page,1);
+  finishDocZoom(page,1.8);
+  finishDocZoom(page,3.2);
+  finishDocZoom(page,3.2);
+  await tickMs();
+  assert.equal(cancelled,1);
+  assert.deepEqual(widths,[595,1190,2380]);
+  assert.equal(docFailure(s.id,1),undefined);
+  assert.equal(docPageImage(s.id,1,595,842,3.2)?.bucket,4);
   setDocRenderer(null);
 });
 

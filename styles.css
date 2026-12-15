@@ -2922,11 +2922,13 @@ textarea.hn-input {
 .hn-ink-previewing > .hn-ink-laserhost {
   visibility: hidden;
 }
-.cm-editor.hn-ink-previewbox {
+.markdown-preview-view[data-hn-zoom-preview],
+.cm-editor[data-hn-zoom-preview] {
   transform-origin: 0 0;
 }
 /* zoomed: the editor box is laid out smaller and scaled up (see layoutZoom) */
-.cm-editor.hn-ink-zoombox {
+.markdown-preview-view[data-hn-zoom],
+.cm-editor[data-hn-zoom] {
   overflow: hidden;
   transform-origin: 0 0;
   flex: none !important;
@@ -2953,10 +2955,11 @@ textarea.hn-input {
   display: none;
 }
 /* no composited layer inside the scaled box: no native scroll layer, no blinking caret layer */
-.cm-editor.hn-ink-sharp .cm-scroller {
+.markdown-preview-view[data-hn-zoom="sharp"],
+.cm-editor[data-hn-zoom="sharp"] .cm-scroller {
   overflow: hidden !important;
 }
-.cm-editor.hn-ink-sharp .cm-cursorLayer {
+.cm-editor[data-hn-zoom="sharp"] .cm-cursorLayer {
   animation: none !important;
 }
 .hn-editor .hn-ps-menu.hn-ink-menu {
@@ -2989,6 +2992,23 @@ textarea.hn-input {
   user-select: none;
   -webkit-touch-callout: none;
 }
+/* Plain Markdown keeps native typing, links and scrolling at 100%. */
+.markdown-preview-view[data-hn-zoom="standard"] {
+  overflow-y: auto;
+}
+.cm-editor[data-hn-zoom] > .cm-scroller,
+.markdown-preview-view[data-hn-zoom] {
+  overflow-x: hidden;
+}
+.hn-md-reset-zoom {
+  position: absolute;
+  right: 12px;
+  bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  z-index: 5;
+  font-size: var(--font-ui-small);
+  font-variant-numeric: tabular-nums;
+}
+.markdown-preview-sizer.hn-ink-zoomed,
 .cm-sizer.hn-ink-zoomed {
   transform-origin: 0 0;
   margin-right: 0 !important;

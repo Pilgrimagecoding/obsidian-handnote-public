@@ -408,6 +408,137 @@ async function pixel(page, x, y, pageIndex = 0) {
 
 const lum = (px) => 0.299 * px[0] + 0.587 * px[1] + 0.114 * px[2];
 
+t('PDF preview: visible sidebar pages recover after a slow render and after scrolling back', async ({page, base, assert}) => {
+  await open(page, base);
+  const res = await page.evaluate(async () => {
+    const h = window.__hn, ed = h.editor, doc = ed.getDocument();
+    const src = {id:'sidebar', kind:'pdf', name:'fixture.pdf', path:'fixture.pdf', pages:22, size:1024, sha256:'', imported:1};
+    const pages = Array.from({length:22}, (_,i) => ({...doc.pages[0], id:'pg'+i, width:595, height:842, doc:{src:src.id,n:i+1}}));
+    const delay = ms => new Promise(resolve => setTimeout(resolve,ms));
+    const calls = [];
+    let stalled = false;
+    h.setDocCacheBudget(24_000_000);
+    h.setDocRenderer({async render(s,n,w,height) {
+      calls.push([n,w]);
+      // Let the other requests age out of the render queue while their tiles remain visible.
+      if (!stalled && w < 400 && n <= 8) { stalled = true; await delay(1650); }
+      const image = document.createElement('canvas');
+      image.width = image.height = 8;
+      const ctx = image.getContext('2d');
+      ctx.fillStyle = 'rgb('+n+',180,50)';
+      ctx.fillRect(0,0,8,8);
+      return {image,width:w,height};
+    }});
+    ed.setDocument({...doc, pages, sources:{sidebar:src}});
+    ed.gotoPage(21);
+    await delay(80);
+    ed.openPagesPanel();
+    await delay(450); // let the sidebar reveal page 22 and finish its opening animation
+    const list = document.querySelector('.hn-ps-list');
+    const missing = () => Array.from(list.querySelectorAll('[data-index]')).filter(cell => {
+      const box = cell.querySelector('.hn-ps-box');
+      const b = box.getBoundingClientRect(), r = list.getBoundingClientRect();
+      if (b.bottom <= r.top || b.top >= r.bottom) return false;
+      const c = box.querySelector('canvas');
+      if (!c || !c.width) return true;
+      const rgb = c.getContext('2d').getImageData(10,10,1,1).data;
+      return rgb[0] !== Number(cell.dataset.index)+1 || rgb[1] !== 180;
+    }).map(cell => Number(cell.dataset.index)+1);
+    const check = async top => {
+      list.scrollTop = top;
+      const until = performance.now() + 4000;
+      do {
+        await delay(60);
+        if (!missing().length && (top ? list.scrollTop > 0 : list.scrollTop === 0)) return [];
+      } while (performance.now() < until);
+      return ['timed out', ...missing()];
+    };
+    const first = await check(0);
+    const end = await check(list.scrollHeight);
+    const back = await check(0);
+    return {stalled,first,end,back,calls};
+  });
+  assert(res.stalled && !res.first.length && !res.end.length && !res.back.length, 'all visible tiles show their own page '+JSON.stringify(res));
+});
+
+t('PDF preview: a revisit shows a bounded preview while a fresh sharp page is pending', async ({page,base,assert}) => {
+  await open(page,base);
+  const result = await page.evaluate(async () => {
+    const h = window.__hn, template = h.editor.getDocument().pages[0];
+    const src = {id:'revisit',kind:'pdf',path:'paper.pdf',name:'paper.pdf',size:1000,pages:22,sha256:'v1',imported:1};
+    const pg = n => ({...template,width:595,height:842,doc:{src:src.id,n}});
+    h.setDocCacheBudget(24_000_000);
+    h.setDocRenderer({async render(s,n,w,height) {
+      const image = document.createElement('canvas');
+      image.width=w; image.height=height;
+      const ctx = image.getContext('2d');
+      ctx.fillStyle = 'rgb('+n+',180,50)'; ctx.fillRect(0,0,w,height);
+      return {image,width:w,height,release(){image.width=image.height=0;}};
+    }});
+    h.registerSources({revisit:src});
+    for(let i=20;i>=1;i--) await h.ensureDocPage(pg(i),2);
+    const stats = h.docCacheStats();
+    const first = h.docPageImage(src.id,20,595,842,2);
+    const pixel = first?.page.image.getContext('2d').getImageData(10,10,1,1).data[0];
+    await new Promise(resolve=>setTimeout(resolve,250));
+    h.docPageImage(src.id,20,595,842,2);
+    await new Promise(resolve=>setTimeout(resolve,40));
+    const sharp = h.docPageImage(src.id,20,595,842,2)?.bucket;
+    h.registerSources({revisit:{...src,sha256:'v2'}});
+    const stale = !!h.docPageImage(src.id,20,595,842,2);
+    return {pixel,bucket:first?.bucket,sharp,stale,stats};
+  });
+  assert(result.pixel===20 && result.bucket<2 && result.sharp===2, 'correct preview then sharp page '+JSON.stringify(result));
+  assert(!result.stale && result.stats.pixels<=result.stats.budget,'previews fit the cache and are invalidated on source change');
+});
+
+t('PDF zoom: touch release immediately requests a sharp current page after seeing its neighbour', async ({page, base, assert}) => {
+  await open(page, base, '?fresh');
+  const r = await page.evaluate(async () => {
+    const h = window.__hn, ed = h.editor, doc = ed.getDocument();
+    const src = {id:'zoomtest',kind:'pdf',name:'fixture.pdf',path:'fixture.pdf',size:1000,pages:3,sha256:'',imported:1};
+    const pages = [1,2,3].map(n=>({...doc.pages[0], id:'pdf-'+n,width:595,height:842,doc:{src:src.id,n}}));
+    const calls = [];
+    h.setDocCacheBudget(24_000_000);
+    h.setDocRenderer({async render(s,n,w,height) {
+      calls.push([n,w]);
+      const image = document.createElement('canvas');
+      image.width = image.height = 4;
+      const ctx = image.getContext('2d');
+      ctx.fillStyle = w>1190 ? '#00ff00' : '#ff0000';
+      ctx.fillRect(0,0,4,4);
+      return {image,width:w,height};
+    }});
+    h.registerSources({zoomtest:src});
+    for (const pg of pages) await h.ensureDocPage(pg,2);
+    ed.setDocument({...doc, pages, sources:{zoomtest:src}});
+    ed.setView({x:0,y:15,zoom:1});
+    const next = () => new Promise(resolve=>requestAnimationFrame(resolve));
+    await next();await next();
+    h.docPageImage(src.id,2,595,842,2);
+    h.docPageImage(src.id,3,595,842,2);
+    const v = ed.viewport, box = v.getBoundingClientRect();
+    const send = (type,id,x) => v.dispatchEvent(new PointerEvent(type,{bubbles:true,cancelable:true,
+      pointerId:id,pointerType:'touch',clientX:box.left+box.width/2+x,clientY:box.top+box.height/2,
+      width:52,height:52,buttons:type==='pointerup'?0:1}));
+    send('pointerdown',71,-100);send('pointerdown',72,100);
+    send('pointermove',71,-180);send('pointermove',72,180);
+    const prior = calls.length;
+    send('pointerup',71,-180);send('pointerup',72,180);
+    const immediate = calls.slice(prior);
+    await next();await next();await next();
+    const c = ed.scene, b = c.getBoundingClientRect();
+    const rgb = Array.from(c.getContext('2d').getImageData((box.left+box.width/2-b.left)*c.width/b.width,(box.top+box.height/2-b.top)*c.height/b.height,1,1).data);
+    ed.gotoPage(1);
+    const until = performance.now() + 500;
+    while (!calls.some(([p,w])=>p===2 && w===2380) && performance.now() < until) await next();
+    return {immediate,calls,zoom:ed.camera.zoom,rgb};
+  });
+  assert(r.zoom>1.6 && r.immediate.some(([p,w])=>p===1 && w===2380), 'full resolution starts on release '+JSON.stringify(r));
+  assert(r.rgb[1]>225 && r.rgb[0]<30, 'scene repaints from sharper bitmap '+JSON.stringify(r.rgb));
+  assert(r.calls.some(([p,w])=>p===2 && w===2380), 'new page at the same zoom is sharp too '+JSON.stringify(r.calls));
+});
+
 t('beta10 PDF export: 21 pages bypass a full visible-page cache', async ({ page, base, assert }) => {
   await open(page, base, '?fresh');
   const result = await page.evaluate(async () => {
@@ -3463,6 +3594,253 @@ t('0.9 keyboard paste (Ctrl+V): text and images from the paste event; HandNote c
 });
 
 
+for (const scale of [1.59, 2.2]) {
+  t(`Plain Markdown: keyboard dismissal at ${Math.round(scale * 100)}% keeps the whole editor touchable`, async ({page,base,assert}) => {
+    await page.goto(base + '/experiments/ink-lab/md.html?plain');
+    await page.waitForFunction(() => window.__md);
+    await page.evaluate(async z => {
+      const {view,md} = window.__md, sc = view.scrollDOM;
+      const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      // Reproduce Obsidian's flex column and readable line width. An unstyled
+      // block parent hides the focus-related change in the editor's flex sizing.
+      view.dom.parentElement.style.cssText = 'height:100%;display:flex;flex-direction:column';
+      view.dom.style.cssText = 'flex:1 1;min-height:0';
+      sc.style.padding = '20px';
+      sc.querySelector('.cm-sizer').style.cssText = 'max-width:700px;margin:auto;display:flex;flex-direction:column';
+      view.dispatch({changes:{from:0,to:view.state.doc.length,insert:Array.from({length:80},(_,i)=>i+' Test line for keyboard input. '.repeat(4)).join('\n')}});
+      sc.scrollTop = 1000;
+      await frame();
+      const check = () => {
+        const b = md.contentEl.getBoundingClientRect(), r = sc.getBoundingClientRect();
+        return [r.left-b.left, r.right-b.right, r.height-b.height].map(Math.round);
+      };
+      const finger = (identifier,x,y=240) => ({identifier,clientX:x,clientY:y,touchType:'direct'});
+      const send = (target,type,...touches) => target.dispatchEvent(Object.assign(
+        new Event(type,{bubbles:true,cancelable:true}),{touches,targetTouches:touches,changedTouches:touches}));
+      const pinch = (target,x,factor) => {
+        send(target,'touchstart',finger(1,x-50),finger(2,x+50));
+        send(target,'touchmove',finger(1,x-50*factor),finger(2,x+50*factor));
+        send(target,'touchend');
+      };
+      pinch(sc,590,z);
+      await frame();
+      Object.assign(window.__md,{check,frame,send,finger,pinch});
+    },scale);
+    // Real CodeMirror focus / blur, simulated docked keyboard resize. iPadOS
+    // may resize before focus is lost, or leave the layout viewport unchanged.
+    await page.touchscreen.tap(780,220);
+    const focused = await page.evaluate(async () => {
+      const {view,md,frame,check} = window.__md;
+      await frame();
+      const box = check();
+      md.contentEl.style.height = '300px';
+      await frame();
+      return {focus:view.hasFocus, box};
+    });
+    await page.keyboard.type('xyz');
+    const result = await page.evaluate(async () => {
+      const {view,md,frame,check,send,finger,pinch} = window.__md, sc = view.scrollDOM;
+      md.contentEl.style.height = '600px';
+      await frame();
+      view.contentDOM.blur();
+      await frame();
+      const box = check(), content = view.state.doc.toString();
+      // Focus can change again without a viewport resize (floating keyboard).
+      view.focus();
+      await frame();
+      view.contentDOM.blur();
+      await frame();
+      box.push(...check());
+      const top = sc.scrollTop, hit = document.elementFromPoint(1040,260);
+      send(hit,'touchstart',finger(3,1040,260));
+      send(hit,'touchmove',finger(3,1040,175));
+      send(hit,'touchend');
+      await frame();
+      const delta = sc.scrollTop-top;
+      // A caret reveal can change scrollLeft even with overflow hidden.
+      sc.scrollLeft = 130;
+      send(sc,'touchstart',finger(4,100));
+      send(sc,'touchmove',finger(4,1080));
+      send(sc,'touchend');
+      const left = sc.scrollLeft, inside = sc.contains(hit);
+      pinch(document.elementFromPoint(1040,240),1040,1.25);
+      await frame();
+      const z = view.dom.getBoundingClientRect().width / view.dom.offsetWidth;
+      document.querySelector('.hn-md-reset-zoom')?.click();
+      await frame();
+      return {box,inside,delta,z,left,typed:content.includes('xyz'),
+        reset:!view.dom.style.transform && !md.contentEl.querySelector('.hn-md-reset-zoom') && content===view.state.doc.toString()};
+    });
+    const details = JSON.stringify({focused,result});
+    assert(focused.focus && result.typed, 'tap and type '+details);
+    assert([...focused.box,...result.box].every(d=>Math.abs(d)<2) && result.inside, 'no displaced or clipped edges '+details);
+    assert(Math.abs(result.delta*scale-85)<3 && Math.abs(result.z-scale*1.25)<0.02, 'right-side swipe and pinch '+details);
+    assert(result.left===0 && result.reset, 'no trapped horizontal offset or lost edits '+details);
+  });
+}
+
+t('Plain Markdown: repeated swipes and both pinch releases stay in reading view', async ({page, base, assert}) => {
+  await page.goto(base + '/experiments/ink-lab/md.html?plain');
+  await page.waitForFunction(() => window.__md);
+  const r = await page.evaluate(() => {
+    const {view, md, zoom} = window.__md;
+    view.dom.parentElement.hidden = true;
+    md.getMode = () => 'preview';
+    const root = md.contentEl.createDiv({cls:'markdown-reading-view'});
+    root.style.height = '100%';
+    const sc = root.createDiv({cls:'markdown-preview-view'});
+    sc.style.cssText = 'height:100%;overflow-y:auto';
+    const body = sc.createDiv({cls:'markdown-preview-sizer'});
+    body.style.height = '2600px';
+    body.textContent = 'Normal paragraph';
+    const link = body.createEl('a', {text:'Link'});
+    let releases = 0, doubles = 0, clicks = 0;
+    sc.addEventListener('touchend', () => releases++);
+    sc.addEventListener('dblclick', () => doubles++);
+    link.addEventListener('click', () => clicks++);
+    const fire = (type, ...touches) => {
+      const e = Object.assign(new Event(type, {bubbles:true,cancelable:true}), {touches,changedTouches:touches});
+      body.dispatchEvent(e);
+      return e.defaultPrevented;
+    };
+    const finger = (identifier, clientX, clientY) => ({identifier,clientX,clientY,target:body});
+    const swipe = () => {
+      fire('touchstart',finger(1,450,320));
+      const moved = fire('touchmove',finger(1,450,240));
+      fire('touchend');
+      body.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,detail:2}));
+      return moved;
+    };
+    const native = !swipe() && !swipe();
+    fire('touchstart',finger(1,400,300));
+    fire('touchstart',finger(1,400,300),finger(2,600,300));
+    fire('touchmove',finger(1,300,300),finger(2,700,300));
+    fire('touchend',finger(1,300,300));
+    fire('touchend');
+    const before = sc.scrollTop, drag = swipe() && swipe(), delta = sc.scrollTop - before;
+    const guarded = releases === 0 && doubles === 0;
+    link.dispatchEvent(new MouseEvent('click',{bubbles:true,detail:1}));
+    fire('touchstart',finger(1,450,320));
+    fire('touchend');
+    const tapped = releases === 1;
+    fire('touchstart',finger(1,450,320));
+    fire('touchcancel');
+    zoom.destroy();
+    body.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,detail:2}));
+    return { native, drag, delta, guarded, tapped, clicks, doubles };
+  });
+  assert(r.native && r.drag && Math.abs(r.delta-80)<2 && r.guarded, 'no swipe release reaches edit handlers '+JSON.stringify(r));
+  assert(r.tapped && r.clicks===1 && r.doubles===1, 'real taps, links and listener cleanup '+JSON.stringify(r));
+});
+
+t('Plain Markdown: pinch, pan, annotate and exit on the same line without opening another file', async ({ page, base, assert }) => {
+  await page.goto(base + '/experiments/ink-lab/md.html?plain');
+  await page.waitForFunction(() => window.__md);
+  const result = await page.evaluate(async () => {
+    const m = window.__md, { view, md, zoom } = m, sc = view.scrollDOM;
+    const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const point = (identifier, clientX, clientY, touchType = 'direct') => ({ identifier, clientX, clientY, target: sc, touchType });
+    const touch = (type, ...touches) => {
+      const e = Object.assign(new Event(type, { bubbles: true, cancelable: true }), { touches, changedTouches: touches });
+      sc.dispatchEvent(e);
+      return e.defaultPrevented;
+    };
+    const sample = () => {
+      const rect = view.contentDOM.getBoundingClientRect();
+      return { x: rect.left, y: rect.top, z: view.dom.getBoundingClientRect().width / view.dom.offsetWidth,
+        editable: view.contentDOM.isContentEditable, ink: !!document.querySelector('.hn-ink-clip') };
+    };
+    sc.scrollTop = 520;
+    await frame();
+    const before = sample(), text = view.state.doc.toString();
+    const single = touch('touchstart', point(0, 400, 250));
+    const stylus = touch('touchstart', point(0, 400, 250), point(1, 600, 250, 'stylus'));
+    const pinch = touch('touchstart', point(0, 400, 250), point(1, 600, 250));
+    touch('touchmove', point(0, 300, 250), point(1, 700, 250));
+    touch('touchend');
+    await frame();
+    const scaled = sample();
+    touch('touchstart', point(2, 500, 250));
+    touch('touchmove', point(2, 430, 210));
+    touch('touchend');
+    await frame();
+    const plain = sample();
+    m.enter();
+    await frame();
+    const ink = sample();
+    m.layer.zoomTo(2.5, 490, 260);
+    await frame();
+    const changed = sample();
+    await m.layer.close();
+    await frame();
+    const exited = sample();
+    m.enter();
+    await frame();
+    const again = sample();
+    await m.layer.close();
+    await frame();
+    document.querySelector('.hn-md-reset-zoom')?.click();
+    await frame();
+    const reset = sample();
+    const clean = !document.querySelector('.hn-md-reset-zoom, [data-hn-zoom], [data-hn-zoom-preview], .hn-ink-zoomed');
+    zoom.destroy();
+    return { single, stylus, pinch, before, scaled, plain, ink, changed, exited, again, reset, clean, unchanged: text === view.state.doc.toString() };
+  });
+  const { single, stylus, pinch, before, scaled, plain, ink, changed, exited, again, reset, clean, unchanged } = result;
+  const near = (a,b) => Math.abs(a-b) < 3;
+  const same = (a,b) => near(a.x,b.x) && near(a.y,b.y) && Math.abs(a.z-b.z)<0.01;
+  const check = (condition, label) => assert(condition, label + (condition ? '' : JSON.stringify(result)));
+  check(!single && !stylus && pinch && scaled.editable && !scaled.ink, 'plain pinch alone captures the gesture');
+  check(Math.abs(scaled.z-2)<0.01 && near(scaled.x,2*before.x-500) && near(scaled.y,2*before.y-250), 'pinch keeps its focal point');
+  check(near(plain.x,scaled.x-70) && near(plain.y,scaled.y-40), 'pan follows one finger');
+  check(ink.ink && same(plain,ink), 'opening ink keeps position');
+  check(Math.abs(changed.z-2.5)<0.01 && same(changed,exited) && !exited.ink && exited.editable, 'closing ink keeps its new zoom and returns to typing');
+  check(same(exited,again) && clean && unchanged && Math.abs(reset.z-1)<0.001, 'reopen, exit and reset without modifying Markdown');
+});
+
+t('Plain Markdown: wheel zoom in reading and editing views is scoped to one file and cleaned up', async ({page,base,assert}) => {
+  await page.goto(base + '/experiments/ink-lab/md.html?plain');
+  await page.waitForFunction(() => window.__md);
+  const r = await page.evaluate(async () => {
+    const { view, md, zoom, enter } = window.__md;
+    const wheel = (el, key) => !el.dispatchEvent(new WheelEvent('wheel', { bubbles:true, cancelable:true, [key]:true, deltaY:-Math.log(2)/0.0025, clientX:300, clientY:200 }));
+    const reader = md.contentEl.createDiv({cls:'markdown-reading-view'});
+    reader.style.height='100%';
+    const sc=reader.createDiv({cls:'markdown-preview-view'});
+    sc.style.cssText='height:100%;overflow-y:auto';
+    const body=sc.createDiv({cls:'markdown-preview-sizer'});
+    body.style.height='2300px';
+    body.textContent='读者视图';
+    view.dom.parentElement.hidden=true;
+    md.getMode=()=> 'preview';
+    const normal=wheel(body,'shiftKey');
+    sc.scrollTop=400; // WebKit can scroll on dispatch of an uncancelled synthetic wheel.
+    const read=wheel(body,'ctrlKey'), readTop=sc.scrollTop, width=body.getBoundingClientRect().width;
+    reader.hidden=true;
+    view.dom.parentElement.hidden=false;
+    md.getMode=()=> 'source';
+    zoom.sync();
+    const source=view.dom.style.transform, readerReset=!sc.style.transform;
+    enter();
+    reader.hidden=false;
+    view.dom.parentElement.hidden=true;
+    md.getMode=()=> 'preview';
+    await window.__md.layer.close();
+    const fromInk=sc.style.transform;
+    md.file={path:'Another.md'};
+    zoom.sync();
+    const reset=!view.dom.style.transform && !sc.style.transform && !document.querySelector('.hn-md-reset-zoom');
+    reader.hidden=true;
+    view.dom.parentElement.hidden=false;
+    md.getMode=()=> 'source';
+    const edit=wheel(view.contentDOM,'metaKey');
+    zoom.destroy();
+    return { normal, read, readTop, width, source, readerReset, fromInk, reset, edit, off: !wheel(view.contentDOM,'ctrlKey') && !view.dom.style.transform };
+  });
+  assert(!r.normal && r.read && Math.abs(r.readTop-500)<2 && r.width>2000, 'zoom reading view at pointer '+JSON.stringify(r));
+  assert(r.readerReset && r.source==='scale(2)' && r.fromInk==='scale(2)' && r.reset && r.edit && r.off, 'view transition, note change and unload '+JSON.stringify(r));
+});
+
 t('Markdown desktop: click text to type beside visible ink and drag the mouse to draw', async ({ page, base, assert }) => {
   await page.goto(`${base}/experiments/ink-lab/md.html`);
   await page.waitForFunction(() => window.__md?.layer.cv.w > 0);
@@ -3696,13 +4074,46 @@ t('beta16 Markdown: repeated two-finger pinches retain the page position on rele
   }
 });
 
+t('Markdown pinch: release after a fractional scroll correction keeps the text in place', async ({page,base,assert}) => {
+  await page.goto(base + '/experiments/ink-lab/md.html');
+  await page.waitForFunction(() => window.__md);
+  const shifts = await page.evaluate(async () => {
+    const {layer,view} = window.__md, sc = view.scrollDOM;
+    const wait = async () => { for (let i=0; i<4; i++) await new Promise(requestAnimationFrame); };
+    const pos = view.state.doc.line(8).from, line = () => layer.lineEl(pos).getBoundingClientRect();
+    const send = (type,id,x,y) => sc.dispatchEvent(new PointerEvent(type,{bubbles:true,cancelable:true,
+      pointerType:'touch',pointerId:id,buttons:type==='pointerup'?0:1,clientX:x,clientY:y}));
+    await wait();
+    const shifts = [];
+    for (const offset of [0,1,4]) {
+      layer.zoomTo(2.5,150,120);
+      await wait();
+      // Exercise different fractional remainders when the 250% view becomes 350%.
+      sc.scrollTop += Math.round((line().top-229.5)/2.5) + offset;
+      await wait();
+      const x = line().left+100, y = line().top;
+      send('pointerdown',115,x-80,y);send('pointerdown',116,x+80,y);
+      for (let d=84;d<=112;d+=4) {
+        send('pointermove',115,x-d,y);send('pointermove',116,x+d,y);
+        await new Promise(requestAnimationFrame);
+      }
+      const before = line().top;
+      send('pointerup',115,x-112,y);send('pointerup',116,x+112,y);
+      await wait();
+      shifts.push({zoom:layer.zoom,dy:line().top-before});
+    }
+    return shifts;
+  });
+  for (const r of shifts) assert(Math.abs(r.zoom-3.5)<0.02 && Math.abs(r.dy)<2, 'nearest scroll offset '+JSON.stringify(r));
+});
+
 t('Markdown sharp zoom (iPadOS): no composited layer in the scaled box; scrolling, pen and pinch stay aligned',async({page,base,assert,shot})=>{
   await page.goto(`${base}/experiments/ink-lab/md.html`);await page.waitForFunction(()=>window.__md);
   const r=await page.evaluate(async()=>{
     const {layer,view,settings}=window.__md,sc=view.scrollDOM;
     const wait=async()=>{for(let i=0;i<5;i++)await new Promise(requestAnimationFrame);};
     const near=(canvas,x,y)=>{const r=canvas.getBoundingClientRect(),cx=Math.round((x-r.left)*canvas.width/r.width),cy=Math.round((y-r.top)*canvas.height/r.height);const d=canvas.getContext('2d').getImageData(cx-1,cy-1,3,3).data;let a=0;for(let i=3;i<d.length;i+=4)a=Math.max(a,d[i]);return a;};
-    const state=()=>({host:layer.inkCanvas.parentElement.className,liveHost:layer.liveCanvas.parentElement.className,sharp:view.dom.classList.contains('hn-ink-sharp'),overflow:getComputedStyle(sc).overflowY,caret:getComputedStyle(view.dom.querySelector('.cm-cursorLayer')??view.dom).animationName,sizer:view.contentDOM.closest('.cm-sizer').style.transform,density:layer.inkCanvas.width/layer.inkCanvas.getBoundingClientRect().width,dpr:devicePixelRatio});
+    const state=()=>({host:layer.inkCanvas.parentElement.className,liveHost:layer.liveCanvas.parentElement.className,sharp:view.dom.dataset.hnZoom==='sharp',overflow:getComputedStyle(sc).overflowY,caret:getComputedStyle(view.dom.querySelector('.cm-cursorLayer')??view.dom).animationName,sizer:view.contentDOM.closest('.cm-sizer').style.transform,density:layer.inkCanvas.width/layer.inkCanvas.getBoundingClientRect().width,dpr:devicePixelRatio});
     settings.pens.fountain.color='#ff0000';settings.pens.fountain.params.width=3;
     const cl=view.dom.querySelector('.cm-cursorLayer')??view.dom.appendChild(Object.assign(document.createElement('div'),{className:'cm-cursorLayer'}));cl.style.animation='cm-blink 1.2s steps(1) infinite';
     await wait();

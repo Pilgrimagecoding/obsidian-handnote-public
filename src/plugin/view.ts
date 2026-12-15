@@ -340,29 +340,33 @@ export class HandNoteView extends FileView {
   }
 
   /** Commit the in-progress stroke and write immediately if there are unsaved changes. */
-  async flush(): Promise<void> {
+  async flush(forImport = false): Promise<void> {
     let seq: number;
     do {
       this.editor?.commitPending();
       void this.plugin.reading.flush();
       this.timers.cancel();
       seq = this.changeSeq;
-      if (this.dirty) await this.queueSave();
+      if (this.dirty) await this.queueSave(undefined, forImport);
       else await this.saving;
     } while (this.dirty && seq !== this.changeSeq);
+    if (forImport && (this.dirty || this.readOnly || !this.doc || !this.file)) throw new Error(t('importUnsaved'));
   }
 
-  private queueSave(idle: () => boolean = () => true): Promise<void> {
-    this.saving = this.saving.then(() => this.saveNow(idle)).catch(async (e) => {
+  private queueSave(idle: () => boolean = () => true, forImport = false): Promise<void> {
+    const pending = this.saving.then(() => this.saveNow(idle, false, forImport));
+    this.saving = pending.catch(async (e) => {
       console.error('HandNote save failed', e);
       this.editor?.setStatus('error');
-      new Notice(tf('saveFailedNotice', { error: (e as Error).message }), 10000);
+      if (!forImport) new Notice(tf('saveFailedNotice', { error: (e as Error).message }), 10000);
       await this.writeJournal(idle);
     });
-    return this.saving;
+    // Keep recovery in the save queue, but let the importer report the actual
+    // failure instead of acknowledging an insertion whose pages weren't saved.
+    return forImport ? pending : this.saving;
   }
 
-  private async saveNow(idle: () => boolean, retry = false): Promise<void> {
+  private async saveNow(idle: () => boolean, retry = false, forImport = false): Promise<void> {
     const file = this.file;
     const doc = this.doc;
     if (!file || !doc || this.readOnly || !this.dirty || !idle()) return;
@@ -399,13 +403,13 @@ export class HandNoteView extends FileView {
     if (!unchanged) {
       try {
         if (packed) packages.invalidate(file.path);
-        if (packed) await packages.write(file.path, text, disk ?? '', () => this.editor?.isWriting ?? false);
+        if (packed) await packages.write(file.path, text, disk ?? '', () => this.editor?.isWriting ?? false, forImport);
         else await packages.writePlain(file, text, current => { if (current !== disk) throw new SaveRace(); });
       } catch (e) {
         if (e instanceof SaveRace) {
           this.observedRace = true;
           packages.invalidate(file.path);
-          if (!retry) return this.saveNow(idle, true);
+          if (!retry) return this.saveNow(idle, true, forImport);
         }
         throw e;
       }

@@ -1,4 +1,5 @@
-import { notePackages } from '../storage/note-package';
+import { notePackages, PackageChange } from '../storage/note-package';
+import { SaveRace } from '../storage/sync-guard';
 /** Import originals losslessly into a single ZIP-backed .handnote package.
  * Legacy external references remain readable; existing user originals are never deleted.
  * See docs/NOTE_PACKAGE.md for checkpoints, cancellation and compatibility. */
@@ -53,6 +54,8 @@ class ImportError extends Error {
 
 const describe = (e: unknown): string => {
   if (e instanceof ImportError) return e.reason;
+  if (e instanceof PackageChange) return t(`importConflict.${e.reason}`);
+  if (e instanceof SaveRace) return t('importConflict.content');
   const err = e as { name?: string; message?: string } | undefined;
   const msg = err?.message || String(e);
   return err?.name && err.name !== 'Error' && !msg.includes(err.name) ? `${err.name}: ${msg}` : msg;
@@ -591,6 +594,7 @@ export class DocumentImporter {
     prog.open();
     prog.set(fill(t('importReading'), { name }));
     let newNote: TFile | null = null;
+    let base: string | undefined;
     let stage: Stage = 'read';
     const size = src.vault?.stat.size ?? src.file?.size ?? 0;
     const check = () => {
@@ -658,7 +662,7 @@ export class DocumentImporter {
       const notePath = into?.file?.path ?? this.plugin.newNotePath(name.replace(/\.[^.]+$/, ''), src.vault ?? null);
       // Lossless package: original bytes and fixed Office layout live inside this note.
       // Flush existing ink first; conversion rewrites only the small text note, never the PDF.
-      if (into) await into.flush();
+      if (into) await into.flush(true);
       const doc = into?.getDocument() ?? createDocument({ device: this.plugin.settings.deviceId });
       const source = makeSource(kind, notePath, byteLength, sha, sizes.length);
       source.name = name;
@@ -666,11 +670,15 @@ export class DocumentImporter {
       source.containerId = doc.id;
       if (layout) source.layoutEntry = `sources/${sha}.layout.json`;
       await this.plugin.ensureFolderOf(notePath);
-      const noteFile = into?.file ?? (newNote = await this.app.vault.create(notePath, serializeDocument(doc)));
+      if (!into) {
+        base = serializeDocument(doc);
+        newNote = await this.app.vault.create(notePath, base);
+      }
+      const noteFile = into ? into.file : newNote;
       if (!noteFile) throw new Error('Note closed during import');
       const packages = notePackages(this.app);
       if (into) await this.plugin.recovery.backup(doc.id, await packages.read(notePath));
-      await packages.ensure(noteFile);
+      await packages.ensure(noteFile, base);
       prog.set(fill(t('importStoringMb'), { done: '0', total: mb(byteLength) }));
       let original: Blob;
       if (src.file) original = src.file;
@@ -680,7 +688,12 @@ export class DocumentImporter {
       }
       const entries = [{ name: source.entry, blob: original }];
       if (layout && source.layoutEntry) entries.push({ name: source.layoutEntry, blob: new Blob([JSON.stringify(layout)]) });
-      await packages.add(notePath, entries, prog.ctl.signal);
+      if (base !== undefined) {
+        doc.pages = documentPages(source, sizes);
+        doc.sources = { [source.id]: source };
+      }
+      await packages.add(notePath, entries, prog.ctl.signal, base === undefined ? undefined : { base, text: serializeDocument(doc) });
+      newNote = null; // the entire notebook is committed, even if opening its tab fails
       buf = new ArrayBuffer(0); bytes = new Uint8Array(0); zip = null;
       check();
       stage = 'note';
@@ -688,22 +701,24 @@ export class DocumentImporter {
       if (into?.editor) {
         placed = { index: into.editor.insertDocumentPages(source, sizes, at), count: sizes.length };
       } else {
-        doc.pages = documentPages(source, sizes);
-        doc.sources = { [source.id]: source };
-        await this.plugin.ensureFolderOf(notePath);
-        await packages.write(notePath, serializeDocument(doc), await packages.read(notePath));
-        newNote = null;
         await this.app.workspace.getLeaf('tab').openFile(noteFile);
       }
-      if (into) await into.flush();
-      newNote = null;
+      if (into) await into.flush(true);
       prog.finish();
       const notes = layout?.notes.length ? '\n' + fill(t('importNotes'), { list: layout.notes.map((n) => t(`dlNote.${n}`)).join(', ') }) : '';
       new Notice(fill(t('importDone'), { n: sizes.length, name: source.name }) + notes, notes ? 10000 : 5000);
       return placed ?? { index: 0, count: sizes.length };
     } catch (e) {
       prog.finish();
-      if (newNote) await this.app.fileManager.trashFile(newNote).catch(() => undefined);
+      // A sync provider may have replaced even a newly created path during import.
+      if (newNote && base !== undefined && !(e instanceof PackageChange || e instanceof SaveRace)) {
+        const packages = notePackages(this.app);
+        packages.invalidate(newNote.path);
+        if (await packages.readForIndex(newNote.path).catch(() => null) === base &&
+            this.app.vault.getAbstractFileByPath(newNote.path) === newNote) {
+          await this.app.fileManager.trashFile(newNote).catch(() => undefined);
+        }
+      }
       if (e instanceof Cancelled || (e as { name?: string })?.name === 'AbortError') {
         new Notice(t('importCancelled'));
         return { index: -1, count: 0, cancelled: true };

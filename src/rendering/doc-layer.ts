@@ -54,7 +54,7 @@ export class DocError extends Error {
 
 let renderer: DocPageRenderer | null = null;
 const sources = new Map<string, DocSource>();
-const listeners = new Set<() => void>();
+const listeners = new Set<(thumbnailOnly: boolean) => void>();
 
 export function setDocRenderer(r: DocPageRenderer | null): void {
   renderer = r;
@@ -90,15 +90,15 @@ export async function renderDocForExport(page: Page, scale: number, signal?: Abo
 }
 
 /** Called after a page finished rendering (the editor / embeds repaint). */
-export function onDocLayerReady(fn: () => void): () => void {
+export function onDocLayerReady(fn: (thumbnailOnly: boolean) => void): () => void {
   listeners.add(fn);
   return () => listeners.delete(fn);
 }
 
-function emit(): void {
+function emit(thumbnailOnly = false): void {
   for (const fn of [...listeners]) {
     try {
-      fn();
+      fn(thumbnailOnly);
     } catch (e) {
       console.error('HandNote: doc layer listener failed', e);
     }
@@ -126,22 +126,36 @@ export const MAX_RENDER_SIDE = 4096;
 
 const cache = new Map<string, Entry>();
 const failures = new Map<string, DocError>(); // by source id (whole file) or `${id}|${n}` (one page)
-let queue: { key: string; src: string; n: number; bucket: number; w: number; h: number; asked: number }[] = [];
-let running: { key: string; ctl: AbortController } | null = null;
+let queue: { key: string; src: string; n: number; bucket: number; w: number; h: number; asked: number; thumbnail: boolean }[] = [];
+let running: { key: string; src: string; n: number; ctl: AbortController } | null = null;
+let zoomFocus: { page: string; scale: number; pixels: number } | undefined;
 let tick = 0;
+let cacheGeneration = 0;
+const sourceGenerations = new Map<string, number>();
+
+/** A finished sidebar canvas survives bitmap eviction, but not replacement of the source. */
+export function docGeneration(id: string): number {
+  return sourceGenerations.get(id) ?? cacheGeneration;
+}
 const now = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 /** A render request not repeated for this long belongs to a page that scrolled away. */
 const STALE_REQUEST_MS = 1500;
 
 export function setDocCacheBudget(pixels: number): void {
   budget = Math.max(4_000_000, pixels);
+  zoomFocus = undefined;
   evict();
 }
 
 export function clearDocCache(): void {
   for (const e of cache.values()) e.page.release?.();
   cache.clear();
+  sourceGenerations.clear();
+  cacheGeneration = ++tick;
   onScreen.clear();
+  zoomFocus = undefined;
+  if (settleTimer !== null) window.clearTimeout(settleTimer);
+  settleTimer = null;
   failures.clear();
   queue = [];
   running?.ctl.abort();
@@ -150,12 +164,16 @@ export function clearDocCache(): void {
 
 /** Forget one source (relinked, re-imported): its pixels and failures. */
 export function forgetSource(id: string): void {
+  sourceGenerations.set(id, ++tick);
   for (const [k, e] of cache) if (e.src === id) {
     e.page.release?.();
     cache.delete(k);
   }
   for (const k of [...failures.keys()]) if (k === id || k.startsWith(`${id}|`)) failures.delete(k);
   queue = queue.filter((q) => q.src !== id);
+  if (running?.src === id) running.ctl.abort();
+  if (zoomFocus?.page.startsWith(`${id}|`)) zoomFocus = undefined;
+  for (const key of onScreen.keys()) if (key.startsWith(`${id}|`)) onScreen.delete(key);
 }
 
 /** Record that a source cannot be read (checked by the host before any page asked). */
@@ -193,20 +211,54 @@ export const SETTLE_MS = 180;
 let settleTimer: number | null = null;
 const later = (fn: () => void, ms: number): number => window.setTimeout(fn, ms);
 
+function isFocus(job: { src: string; n: number; bucket: number }): boolean {
+  return !!zoomFocus && zoomFocus.page === `${job.src}|${job.n}` && onScreen.get(zoomFocus.page)?.bucket === job.bucket;
+}
+
 function visiblePages(at: number): number {
   let n = 0;
   for (const [k, v] of onScreen) {
     if (at - v.at <= ON_SCREEN_MS) n++;
-    else onScreen.delete(k);
+    else {
+      onScreen.delete(k);
+      if (zoomFocus?.page === k) zoomFocus = undefined;
+    }
   }
   return n;
+}
+
+const PREVIEW_SIDE = 448;
+function previewScale(w: number, h: number): number {
+  return Math.min(0.5, PREVIEW_SIDE / Math.max(w, h));
+}
+
+/** Downsample only the last off-screen PDF bitmap about to be freed. Never copy ink or
+ * reopen the PDF. A preview is optional if WebKit cannot allocate another canvas. */
+function shrinkPage(e: Entry): Entry | null {
+  if (typeof document === 'undefined' || sources.get(e.src)?.kind !== 'pdf' || e.bucket <= 0.5) return null;
+  const {width, height} = e.page;
+  const bucket = previewScale(width / e.bucket, height / e.bucket);
+  const image = document.createElement('canvas');
+  image.width = Math.max(1, Math.round(width * bucket / e.bucket));
+  image.height = Math.max(1, Math.round(height * bucket / e.bucket));
+  const release = () => { image.width = image.height = 0; };
+  try {
+    const ctx = image.getContext('2d', {alpha: false});
+    if (!ctx) { release(); return null; }
+    ctx.drawImage(e.page.image, 0, 0, image.width, image.height);
+  } catch {
+    release();
+    return null;
+  }
+  const page = {image, width: image.width, height: image.height, release};
+  return {...e, key: `${e.src}|${e.n}|${bucket}`, page, bucket, pixels: image.width * image.height};
 }
 
 /**
  * Keep within the budget without ever taking away what is on screen: renderings of pages not
  * painted recently go first (oldest first), then sharper duplicates of on-screen pages; the
- * rendering an on-screen page shows and its cheapest fallback are kept (a page never drops back to
- * the grey "loading" state while it is being looked at — that was the flicker while zooming).
+ * lowest-cost image of each recent page and the final zoom of the focused page take priority.
+ * A visible page should not fall back to a grey placeholder while zooming.
  */
 function evict(): void {
   let total = 0;
@@ -214,6 +266,7 @@ function evict(): void {
   if (total <= budget) return;
   const at = now();
   const keep = new Set<string>();
+  const preview = new Set<string>();
   const byPage = new Map<string, Entry[]>();
   for (const e of cache.values()) {
     const pk = `${e.src}|${e.n}`;
@@ -227,15 +280,43 @@ function evict(): void {
     const exact = list.find((e) => e.bucket === v.bucket);
     const closest = list.reduce((a, b) => (Math.abs(Math.log2(b.bucket / v.bucket)) < Math.abs(Math.log2(a.bucket / v.bucket)) ? b : a));
     keep.add((exact ?? closest).key);
-    keep.add(list.reduce((a, b) => (b.pixels < a.pixels ? b : a)).key);
+    preview.add(list.reduce((a, b) => (b.pixels < a.pixels ? b : a)).key);
   }
-  const order = [...cache.values()].sort((a, b) => Number(keep.has(a.key)) - Number(keep.has(b.key)) || a.used - b.used);
+  // After several quick zooms, recently visible pages may all have both a
+  // full raster and a preview. Drop duplicates before dropping a whole page.
+  // Give small previews up to a sixth of the existing budget ahead of off-screen HD pages.
+  // Older previews still expire by LRU. They never outrank the current viewport.
+  const recent = new Set<string>();
+  let allowance = budget / 6;
+  const order = [...cache.values()].sort((a, b) => a.used - b.used);
+  for (let i = order.length - 1; i >= 0 && allowance > 0; i--) {
+    const e = order[i];
+    if (e.bucket > 0.5 || e.pixels > allowance || preview.has(e.key)) continue;
+    recent.add(e.key);
+    allowance -= e.pixels;
+  }
+  const priority = (e: Entry) => isFocus(e) ? 4 : preview.has(e.key) ? 3 : keep.has(e.key) ? 2 : recent.has(e.key) ? 1 : 0;
+  order.sort((a, b) => priority(a) - priority(b));
+  const reduced: Entry[] = [];
   for (const e of order) {
     if (total <= budget) break;
-    if (keep.has(e.key)) break;
+    const list = byPage.get(`${e.src}|${e.n}`)!;
+    const last = !list.some(other => other !== e && cache.has(other.key));
+    if (last && preview.has(e.key)) continue;
+    if (last && !keep.has(e.key)) {
+      const small = shrinkPage(e);
+      if (small) {
+        reduced.push(small);
+        total += small.pixels;
+      }
+    }
     e.page.release?.();
     cache.delete(e.key);
     total -= e.pixels;
+  }
+  for (const e of reduced) {
+    if (total <= budget) cache.set(e.key, e);
+    else { e.page.release?.(); total -= e.pixels; }
   }
 }
 
@@ -244,16 +325,17 @@ function pump(): void {
   // newest request first; drop requests nobody asked for again recently (scrolled away)
   const at = now();
   queue = queue.filter((q) => at - q.asked <= STALE_REQUEST_MS);
-  queue.sort((a, b) => b.asked - a.asked);
+  const priority = (q: typeof queue[number]) => isFocus(q) ? 2 : q.thumbnail ? 0 : 1;
+  queue.sort((a, b) => priority(b) - priority(a) || b.asked - a.asked);
   const job = queue.shift();
   if (!job) return;
   const src = sources.get(job.src);
-  if (!src || cache.has(job.key) || failures.has(job.src) || failures.has(`${job.src}|${job.n}`)) {
+  if (!src || cache.has(job.key) || docFailure(job.src, job.n) || (job.thumbnail && docPageReady(job.src, job.n))) {
     pump();
     return;
   }
   const ctl = new AbortController();
-  running = { key: job.key, ctl };
+  running = { key: job.key, src: job.src, n: job.n, ctl };
   renderer
     .render(src, job.n, job.w, job.h, ctl.signal)
     .then((page) => {
@@ -263,7 +345,7 @@ function pump(): void {
       }
       cache.set(job.key, { key: job.key, src: job.src, n: job.n, bucket: job.bucket, page, pixels: page.width * page.height, used: ++tick });
       evict();
-      emit();
+      emit(job.thumbnail && !onScreen.has(`${job.src}|${job.n}`));
     })
     .catch((err: unknown) => {
       if (ctl.signal.aborted) return;
@@ -273,9 +355,20 @@ function pump(): void {
       emit();
     })
     .finally(() => {
-      if (running?.key === job.key) running = null;
+      if (running?.ctl === ctl) running = null;
       pump();
     });
+}
+
+/** The camera has settled. Prioritize just the PDF page in the centre,
+ * without waiting for a second scene paint or for past pages to age out. */
+export function finishDocZoom(page: Page, scale: number): void {
+  const d = page.doc;
+  if (!d || !renderer || sources.get(d.src)?.kind !== 'pdf') return;
+  const key = `${d.src}|${d.n}`;
+  visiblePages(now());
+  zoomFocus = { page: key, scale, pixels: 0 };
+  docPageImage(d.src, d.n, page.width, page.height, scale);
 }
 
 /**
@@ -287,10 +380,17 @@ export function docPageImage(id: string, n: number, pageW: number, pageH: number
   let bucket = bucketFor(pxPerUnit, pageW, pageH);
   // all pages on screen together must fit in part of the budget: zoomed far in with several pages
   // visible, each is rendered a step less sharp instead of pushing the others out of the cache
-  const share = (budget * 0.6) / Math.max(1, visiblePages(at) + (onScreen.has(`${id}|${n}`) ? 0 : 1));
-  while (bucket > 0.5 && pageW * pageH * bucket * bucket > share) bucket /= 2;
-  // The bucket can stay constant for many frames during a pinch.
   const keyPage = `${id}|${n}`;
+  const count = visiblePages(at) + (onScreen.has(keyPage) ? 0 : 1);
+  // Off-screen neighbours still count for 1.2 s. Reserve one normal single-page
+  // allowance for the final zoom, leaving room for other pages and previews.
+  const focus = zoomFocus?.page === keyPage && zoomFocus.scale === pxPerUnit ? zoomFocus : undefined;
+  const share = focus ? budget * 0.6 : zoomFocus && zoomFocus.page !== keyPage
+    ? (budget - zoomFocus.pixels) * 0.6 / Math.max(1, count - 1)
+    : budget * 0.6 / Math.max(1, count);
+  while (bucket > 0.5 && pageW * pageH * bucket * bucket > share) bucket /= 2;
+  if (focus) focus.pixels = pageW * pageH * bucket * bucket;
+  // The bucket can stay constant for many frames during a pinch.
   const prev = onScreen.get(keyPage);
   const since = prev?.zoom === pxPerUnit && prev.bucket === bucket ? prev.since : at;
   onScreen.set(keyPage, { at, bucket, zoom:pxPerUnit, since });
@@ -307,21 +407,48 @@ export function docPageImage(id: string, n: number, pageW: number, pageH: number
     if (!best || Math.abs(Math.log2(e.bucket / bucket)) < Math.abs(Math.log2(best.bucket / bucket)) || (e.bucket > best.bucket && Math.abs(Math.log2(e.bucket / bucket)) === Math.abs(Math.log2(best.bucket / bucket)))) best = e;
   }
   if (best) best.used = t;
+  if (focus) {
+    if (queue.length) queue = queue.filter(q => q.src !== id || q.n !== n || q.key === key);
+    // Cancel only obsolete refinements, never a first paint or an export.
+    if (running && running.src === id && running.key !== key && docPageReady(id, running.n) &&
+        (running.n === n || !best || best.bucket !== bucket)) running.ctl.abort();
+  }
   if ((!best || best.bucket !== bucket) && renderer && !failures.has(id) && !failures.has(`${id}|${n}`)) {
     // something is shown already: wait until the zoom settles before rendering a sharper one
-    if (best && at - since < SETTLE_MS) {
+    if (best && !focus && at - since < SETTLE_MS) {
       settleTimer ??= later(() => {
         settleTimer = null;
         emit();
       }, SETTLE_MS + 20);
       return best;
     }
-    const q = queue.find((x) => x.key === key);
-    if (q) q.asked = at;
-    else if (running?.key !== key) queue.push({ key, src: id, n, bucket, w: Math.round(pageW * bucket), h: Math.round(pageH * bucket), asked: at });
-    pump();
+    requestPage(id, n, bucket, pageW, pageH, false);
   }
   return best;
+}
+
+function requestPage(src: string, n: number, bucket: number, width: number, height: number, thumbnail: boolean): void {
+  const key = `${src}|${n}|${bucket}`;
+  const q = queue.find(x => x.key === key);
+  if (q) {
+    q.asked = now();
+    if (!thumbnail) q.thumbnail = false;
+  } else if (running?.key !== key || running.ctl.signal.aborted) {
+    queue.push({key, src, n, bucket, w: Math.max(1, Math.round(width * bucket)), h: Math.max(1, Math.round(height * bucket)), asked: now(), thumbnail});
+  }
+  pump();
+}
+
+/** Sidebar requests must not change the main viewport's zoom, pixel share or LRU order.
+ * Called again for still-visible placeholders when the render queue advances. */
+export function docThumbnail(page: Page): RenderedPage | null {
+  const d = page.doc;
+  if (!d) return null;
+  for (const e of cache.values()) if (e.src === d.src && e.n === d.n) return e.page;
+  if (renderer && sources.has(d.src) && !docFailure(d.src, d.n)) {
+    requestPage(d.src, d.n, previewScale(page.width, page.height), page.width, page.height, true);
+  }
+  return null;
 }
 
 /** Whether some rendering of a page is in the cache (thumbnails redraw once it is). */
@@ -349,14 +476,19 @@ export function setDocPaintText(t: DocPaintText): void {
 export function paintDocPage(ctx: CanvasRenderingContext2D, page: Page, pxPerUnit: number): boolean {
   const d = page.doc;
   if (!d) return false;
+  return paintDocImage(ctx, page, docPageImage(d.src, d.n, page.width, page.height, pxPerUnit)?.page ?? null);
+}
+
+export function paintDocImage(ctx: CanvasRenderingContext2D, page: Page, image: RenderedPage | null): boolean {
+  const d = page.doc;
+  if (!d) return false;
   const W = page.width;
   const H = page.height;
-  const e = docPageImage(d.src, d.n, W, H, pxPerUnit);
-  if (e) {
+  if (image) {
     ctx.save();
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(e.page.image, 0, 0, W, H);
+    ctx.drawImage(image.image, 0, 0, W, H);
     ctx.restore();
     return true;
   }

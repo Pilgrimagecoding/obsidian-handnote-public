@@ -55,6 +55,77 @@ test('package roundtrip retains original bytes; annotations append without dupli
   assert.ok((await f.adapter.stat(f.file.path)).size-prior<10000,'reimport reuses immutable entry');
 });
 
+test('8.8 MB import tolerates delayed timestamps and stale stats without repeating any append', async () => {
+  const f = await fixture();
+  await f.store.ensure(f.file);
+  const raw = new Uint8Array(8800000).fill(123);
+  const observe = f.adapter.stat, append = f.adapter.appendBinary;
+  let writes = 0, previous, step = 0;
+  f.adapter.appendBinary = async (p, b) => {
+    previous = await observe(p);
+    await append(p, b);
+    writes++; step = 0;
+  };
+  f.adapter.stat = async p => {
+    const s = await observe(p);
+    if (!writes) return s;
+    step++;
+    if (step === 1) return previous;
+    if (step === 2) return null;
+    if (step === 4) return previous; // the next pre-write stat can also lag behind
+    return { ...s, mtime: s.mtime + (step > 4 ? 2 : 0) };
+  };
+  await f.store.add(f.file.path, [{name:'sources/test.pdf', blob:new Blob([raw])}]);
+  assert.equal(writes, 6, 'one header, three chunks, one descriptor, one directory');
+  const reopened = new NotePackages(f.app);
+  assert.equal(await reopened.read(f.file.path), f.text);
+  assert.deepEqual(new Uint8Array(await reopened.entry(f.file.path,'sources/test.pdf')), raw);
+});
+
+test('mismatched size, same-size replacements and missing packages stop before the next chunk', async () => {
+  for (const reason of ['size','content','missing','stamp']) {
+    const f = await fixture();
+    await f.store.ensure(f.file);
+    const observe = f.adapter.stat, append = f.adapter.appendBinary;
+    let writes = 0, checks = 0;
+    f.adapter.appendBinary = async (p, b) => { await append(p, b); writes++; };
+    f.adapter.stat = async p => {
+      const s = await observe(p);
+      if (writes !== 1 || ++checks === 1) return s;
+      if (reason === 'missing') return null;
+      if (reason === 'size') return { ...s, size:s.size + 1 };
+      if (reason === 'content') {
+        const b = await readFile(f.full(p));
+        b[0] ^= 1;
+        await writeFile(f.full(p), b);
+      }
+      return { ...s, mtime: s.mtime + checks };
+    };
+    await assert.rejects(f.store.add(f.file.path,[{name:'x.pdf',blob:new Blob(['sample'])}]),{reason});
+    assert.equal(writes,1, 'no retry or rollback appended over an unknown file');
+  }
+});
+
+test('imports stop on unverifiable timestamps without reading back a large package', async () => {
+  const f = await fixture();
+  await f.store.ensure(f.file);
+  const limit = 16 * 1024 * 1024;
+  const observe = f.adapter.stat, read = f.adapter.readBinary;
+  let largeChecks = 0, fullReads = 0;
+  f.adapter.stat = async path => {
+    const s = await observe(path);
+    if (s.size > limit && ++largeChecks > 1) return { ...s, mtime:s.mtime + 10 };
+    return s;
+  };
+  f.adapter.readBinary = async path => {
+    if ((await observe(path)).size > limit) fullReads++;
+    return read(path);
+  };
+  await assert.rejects(f.store.add(f.file.path,[{name:'large.pdf', blob:new Blob([new Uint8Array(limit)])}]), {reason:'stamp'});
+  assert.equal(fullReads, 0);
+  assert.equal(await new NotePackages(f.app).read(f.file.path),f.text);
+});
+
 test('cancel and partial append retain the last complete note and source', async () => {
   const f=await fixture(); await f.store.ensure(f.file);
   await f.store.add(f.file.path,[{name:'sources/keep.pdf',blob:new Blob(['original'])}]);

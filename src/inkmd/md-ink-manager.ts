@@ -4,6 +4,7 @@ import { FileView, MarkdownView, Notice, TFile, TFolder, editorInfoField, type W
 import { annotationPath, previousAnnotationPath, legacyAnnotationPath, relocatedChild, isMarkdownPath } from '../document/annotation-path';
 import { t } from '../ui/i18n';
 import { InkFileStore } from './ink-file';
+import { MarkdownZoom } from './markdown-zoom';
 import { MdInkLayer } from './md-ink-layer';
 import { openMarkdownExport } from '../plugin/md-export';
 import type HandNotePlugin from '../plugin/main';
@@ -26,6 +27,7 @@ export class MdInkManager {
   private layers = new Map<EditorView, MdInkLayer>();
   private closingLayers = new Map<MdInkLayer, Promise<void>>();
   private buttons = new Map<MarkdownView, HTMLElement>();
+  private zooms = new Map<MarkdownView, MarkdownZoom>();
   private toggleQueue: Promise<void> = Promise.resolve();
   /** the file each tab last opened (its ink shown automatically once; then the user's choice stands) */
   private autoSeen = new WeakMap<MarkdownView, string>();
@@ -135,6 +137,8 @@ export class MdInkManager {
     });
     plugin.registerView(LEGACY_MD_INK_VIEW, (leaf) => new LegacyInkView(leaf, this));
     plugin.register(() => {
+      for (const zoom of this.zooms.values()) zoom.destroy();
+      this.zooms.clear();
       for (const v of [...this.layers.keys()]) void this.close(v);
       for (const b of this.buttons.values()) b.remove();
       this.buttons.clear();
@@ -172,10 +176,15 @@ export class MdInkManager {
       const b = v.addAction('pen-tool', t('mdAnnotate'), () => void this.toggle(v));
       b.addClass('hn-md-action');
       this.buttons.set(v, b);
+      this.zooms.set(v, new MarkdownZoom(v, () => this.editorViewOf(v)));
     }
     // views that are gone
     for (const [v, b] of this.buttons) {
-      if (!b.isConnected && !this.plugin.app.workspace.getLeavesOfType('markdown').some((l) => l.view === v)) this.buttons.delete(v);
+      if (!b.isConnected && !this.plugin.app.workspace.getLeavesOfType('markdown').some((l) => l.view === v)) {
+        this.zooms.get(v)?.destroy();
+        this.zooms.delete(v);
+        this.buttons.delete(v);
+      }
     }
   }
 
@@ -214,6 +223,7 @@ export class MdInkManager {
       const md = leaf.view;
       if (!(md instanceof MarkdownView) || !md.file) continue;
       const file = md.file;
+      this.zooms.get(md)?.sync();
       if (this.autoSeen.get(md) === file.path) continue;
       // Restoring a workspace can attach many hidden editors. Open their
       // annotation files when those tabs actually become visible.
@@ -289,6 +299,7 @@ export class MdInkManager {
       return;
     }
     layer = new MdInkLayer(md, ev, store, {
+      zoom: this.zooms.get(md),
       version: plugin.manifest.version,
       settings: () => plugin.settings.editor,
       settingsChanged: (s) => {

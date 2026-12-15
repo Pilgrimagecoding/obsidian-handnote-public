@@ -21,6 +21,15 @@ const CHUNK = 4 * 1024 * 1024;
 const MAX_NOTE_BYTES = 128e6;
 const BACKGROUND_READ_LIMIT = 16 * 1024 * 1024;
 class BackgroundReadLimit extends Error {}
+
+// Only an exact byte match can explain a changed timestamp. Never re-read an
+// unbounded PDF through a mobile bridge, or retain source chunks on autosave.
+const IMPORT_VERIFY_LIMIT = 16 * 1024 * 1024;
+export class PackageChange extends Error {
+  constructor(readonly reason: 'missing' | 'size' | 'content' | 'stamp', detail: string) {
+    super(`Package changed during append (${reason}): ${detail}`);
+  }
+}
 class NoteSizeLimit extends Error {
   constructor() { super('The handwriting record exceeds the 128 MB package limit.'); }
 }
@@ -209,36 +218,89 @@ export class NotePackages {
       return (await this.entryBytes(new Reader(this.app.vault.adapter, path, ix.size), entry)).buffer;
     });
   }
-  async ensure(file: TFile): Promise<void> {
+  async ensure(file: TFile, expected?: string): Promise<void> {
     await this.locked(file.path, async () => {
-      const ix = await this.index(file.path); if (ix.packed) return;
+      const ix = await this.index(file.path);
+      if (expected !== undefined && ix.text !== expected) throw new SaveRace();
+      if (ix.packed) return;
       binaryWriter(this.app.vault.adapter);
       const bytes = new TextEncoder().encode(ix.text), entry = { name: NOTE, offset: 0, size: bytes.length, crc: crc32(bytes) };
       if (bytes.length > MAX_NOTE_BYTES) throw new NoteSizeLimit();
       const head = localHeader(NOTE), tail = directory([entry], head.length + bytes.length + 16);
       const blob = new Blob([head, bytes, descriptor(entry), tail]);
-      if (await this.app.vault.adapter.read(file.path) !== ix.text) throw new Error('Note changed during package conversion');
+      const payload = await blob.arrayBuffer();
+      if (await this.app.vault.adapter.read(file.path) !== ix.text) throw new SaveRace();
       // This conversion contains only the existing note, before any large source is appended.
-      await this.app.vault.modifyBinary(file, await blob.arrayBuffer()); this.cache.delete(file.path);
+      await this.app.vault.modifyBinary(file, payload); this.cache.delete(file.path);
     });
   }
-  private async append(path: string, ix: Index, files: { name: string; blob: Blob }[], signal?: AbortSignal, noteText?: string, writing?: () => boolean): Promise<void> {
+  private async append(path: string, ix: Index, files: { name: string; blob: Blob }[], signal?: AbortSignal, noteText?: string, writing?: () => boolean, forImport = false): Promise<void> {
     const adapter = this.app.vault.adapter, entries = ix.entries.slice(); let offset = ix.size;
     const appendBytes=binaryWriter(adapter);
-    let stamp = ix.mtime, writtenSize = ix.size, replaced = false;
+    let stamp = ix.mtime, writtenSize = ix.size;
     const waitForPen = async () => {
       while (writing?.()) await new Promise(resolve => setTimeout(resolve, 32));
     };
+    const importing = files.some(file => file.name !== NOTE);
+    let committed = false;
+    let previousSize: number | undefined;
+    let proof: Uint8Array[] | undefined;
+    // A provider may expose the previous stat briefly after appendBinary returns.
+    // Retry only the metadata read. Repeating appendBinary would duplicate data.
+    const observe = async (expected: number, phase: string, previous?: number) => {
+      let stat = await adapter.stat(path).catch(() => null);
+      for (const delay of [25, 75, 150]) {
+        if (stat && (stat.type !== 'file' || stat.size === expected || stat.size !== previous)) break;
+        await new Promise(resolve => setTimeout(resolve, delay));
+        stat = await adapter.stat(path).catch(() => null);
+      }
+      if (!stat || stat.type !== 'file') throw new PackageChange('missing', phase);
+      if (stat.size !== expected) throw new PackageChange('size', `${phase}, expected ${expected}, got ${stat.size}`);
+      return stat;
+    };
+    const check = async (phase: string) => {
+      const stat = await observe(writtenSize, phase, previousSize);
+      if (stat.mtime === stamp) return stat;
+      if (!proof) throw new PackageChange('stamp', `${phase}, expected ${stamp}, got ${stat.mtime}`);
+      const disk = await adapter.readBinary(path).catch(() => null);
+      if (!disk) throw new PackageChange('missing', phase);
+      const actual = new Uint8Array(disk);
+      let at = 0;
+      for (const part of proof) {
+        for (let i = 0; i < part.length; i++) {
+          if (actual[at++] !== part[i]) throw new PackageChange('content', phase);
+        }
+      }
+      if (at !== actual.length || at !== writtenSize) throw new PackageChange('size', phase);
+      const stable = await observe(writtenSize, phase);
+      if (stable.mtime !== stat.mtime) throw new PackageChange('stamp', phase);
+      stamp = stable.mtime;
+      return stable;
+    };
     const write = async (bytes: ArrayBuffer) => {
       await waitForPen();
-      const before = await adapter.stat(path);
-      if (!before || before.size !== writtenSize || before.mtime !== stamp) { replaced = true; throw new Error('Package changed during append'); }
+      await check('before write');
+      signal?.throwIfAborted();
+      const expected = writtenSize + bytes.byteLength;
       await appendBytes(path, bytes);
-      const after = await adapter.stat(path);
-      if (!after || after.size !== writtenSize + bytes.byteLength) { replaced = true; throw new Error('Package changed during append'); }
+      const after = await observe(expected, 'after write', writtenSize);
+      if (expected > IMPORT_VERIFY_LIMIT) proof = undefined;
+      else proof?.push(new Uint8Array(bytes));
+      previousSize = writtenSize;
       writtenSize = after.size; stamp = after.mtime;
     };
     try {
+      if ((importing || forImport) && ix.size <= IMPORT_VERIFY_LIMIT) {
+        signal?.throwIfAborted();
+        await check('before snapshot');
+        const original = await adapter.readBinary(path).catch(() => null);
+        if (original && original.byteLength !== ix.size) throw new PackageChange('size', 'before snapshot');
+        // Don't accept bytes captured across a replacement as our own initial proof.
+        if (original) {
+          await check('after snapshot');
+          proof = [new Uint8Array(original)];
+        }
+      }
       for (const file of files) {
         if (file.name !== NOTE && entries.some(e => e.name === file.name && e.size === file.blob.size)) continue;
         signal?.throwIfAborted();
@@ -262,23 +324,37 @@ export class NotePackages {
         const old = entries.findIndex(e => e.name === file.name); if (old >= 0) entries.splice(old, 1); entries.push(entry);
       }
       await write(directory(entries, offset).buffer);
-      const stat = await adapter.stat(path);
-      if (!stat || stat.size !== writtenSize || stat.mtime !== stamp) {
-        replaced = true;
-        throw new SaveRace();
-      }
+      committed = true;
+      const stat = await check('after commit');
       const note = files.find(f => f.name === NOTE);
       this.remember(path, { entries, text: noteText ?? (note ? await note.blob.text() : ix.text), size: stat.size, mtime: stat.mtime, packed: true });
     } catch (e) {
       // Re-publish the old complete directory after failed/cancelled append; old note and
       // originals stay intact. A crash before this still recovers the earlier directory.
-      const stat = await adapter.stat(path);
-      if (!replaced && stat?.size === writtenSize && stat.mtime === stamp) await appendBytes(path, directory(ix.entries, stat.size).buffer).catch(() => undefined);
-      this.cache.delete(path); throw e;
+      this.cache.delete(path);
+      if (e instanceof PackageChange) {
+        if (!importing && committed) throw new SaveRace();
+        throw e;
+      }
+      const stat = await adapter.stat(path).catch(() => null);
+      if (stat?.size === writtenSize && stat.mtime === stamp) await appendBytes(path, directory(ix.entries, stat.size).buffer).catch(() => undefined);
+      throw e;
     }
   }
-  add(path: string, files: { name: string; blob: Blob }[], signal?: AbortSignal): Promise<void> {
-    return this.locked(path, async () => { const ix = await this.index(path); if (!ix.packed) throw new Error('Not a package'); await this.append(path, ix, files, signal); });
+  add(path: string, files: { name: string; blob: Blob }[], signal?: AbortSignal, initial?: { base: string; text: string }): Promise<void> {
+    return this.locked(path, async () => {
+      const ix = await this.index(path);
+      // A new import commits its pages and original in one directory. Never adopt
+      // a different notebook as the base between adding the source and its pages.
+      if (initial) {
+        if (!ix.packed || ix.text !== initial.base) throw new SaveRace();
+        const blob = new Blob([initial.text]);
+        if (blob.size > MAX_NOTE_BYTES) throw new NoteSizeLimit();
+        files = [...files, { name: NOTE, blob }];
+      }
+      if (!ix.packed) throw new Error('Not a package');
+      await this.append(path, ix, files, signal, initial?.text);
+    });
   }
   // Keep the MCP package fingerprint independent of JS property order.
   private async samePackage(ix:Index,base:string,revision:string) {
@@ -320,7 +396,7 @@ export class NotePackages {
     });
   }
 
-  write(path: string, text: string, expected: string, writing?: () => boolean): Promise<void> {
+  write(path: string, text: string, expected: string, writing?: () => boolean, forImport = false): Promise<void> {
     return this.locked(path, async () => {
       const ix = await this.index(path);
       if (ix.text !== expected) throw new SaveRace();
@@ -339,7 +415,7 @@ export class NotePackages {
       if (text === ix.text) return;
       const blob = new Blob([text]);
       if (blob.size > MAX_NOTE_BYTES) throw new NoteSizeLimit();
-      await this.append(path, ix, [{ name: NOTE, blob }], undefined, text, writing);
+      await this.append(path, ix, [{ name: NOTE, blob }], undefined, text, writing, forImport);
     });
   }
   async copy(path: string, target: string, text: string): Promise<void> {

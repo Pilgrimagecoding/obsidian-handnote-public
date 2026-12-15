@@ -34,10 +34,10 @@ import { BOARD_MIN_ZOOM, MAX_ZOOM, MIN_ZOOM, constrainBoardCamera, constrainCame
 import { boardExtent, convertPagesToBoard, defaultBoardBackground, framesInOrder, isBoard } from '../document/board';
 import { confirmInEditor } from '../ui/ai-panels';
 import { LOD_PX_PER_UNIT, roughBounds, strokesIn } from '../rendering/board-index';
-import { documentBounds, layoutPages, pageRenderBox, paintBoard, paintInkStroke, paintPageContent, paintPaper, renderPageToCanvas, type PageRect } from '../rendering/paint';
+import { documentBounds, framePage, layoutPages, pageRenderBox, paintBoard, paintInkStroke, paintPageContent, paintPaper, renderPageToCanvas, type PageRect } from '../rendering/paint';
 import { LINE_HEIGHT, TEXT_PAD, assetDataUrl, paintItem, fitTextBox, linkAt, onImageLoaded, pencilFill, primeImage, registerAssets } from '../rendering/items-paint';
 import { emitDashedGeometry } from '../rendering/dash';
-import { DocError, docOutline, docPageReady, onDocLayerReady, registerSources, setDocPaintText, type OutlineItem } from '../rendering/doc-layer';
+import { DocError, docFailure, docGeneration, docOutline, docThumbnail, finishDocZoom, onDocLayerReady, paintDocImage, registerSources, setDocPaintText, type OutlineItem } from '../rendering/doc-layer';
 import { documentPages } from '../import/pages';
 import { ERASER_SIZES, addPaletteColor, type EditorSettings, type PaperTone, type StrokeDash } from './settings';
 import { Toolbar, groupOf, type PenKind, type ToolGroup } from '../ui/toolbar';
@@ -252,7 +252,7 @@ export class HandNoteEditor {
   private sidebarCurrent = -1;
   /** 0.11.1: page navigator filter (all pages / bookmarks only), kept while the note is open. */
   private pagesFilter: PageFilter = 'all';
-  private thumbCache = new WeakMap<Page, { key: string; strokes: Stroke[]; items: Item[]; canvas: HTMLCanvasElement }>();
+  private thumbCache = new WeakMap<Page, { pending: boolean; key: string; strokes: Stroke[]; items: Item[]; canvas: HTMLCanvasElement }>();
   private kbHintShown = false;
 
   private scene: HTMLCanvasElement;
@@ -287,6 +287,8 @@ export class HandNoteEditor {
   private evt: PointerEvent | null = null;
   private objPointer: { id: number; page: PageRect } | null = null;
   private navigating = false;
+  private docViewPending = false;
+  private docZoomTimer = 0;
   private spaceHeld = false;
   /** "Pull to add a page" indicator under the last page (0.10). */
   private pull: PullToAddPage;
@@ -490,8 +492,8 @@ export class HandNoteEditor {
     this.disposers.push(onImageLoaded(() => this.requestScene(true)));
     this.disposers.push(onFormulaReady(() => this.requestScene(true)));
     this.disposers.push(
-      onDocLayerReady(() => {
-        this.requestScene(true);
+      onDocLayerReady((thumbnailOnly) => {
+        if (!thumbnailOnly) this.requestScene(true);
         this.sidebar?.refreshThumbs();
       }),
     );
@@ -538,6 +540,8 @@ export class HandNoteEditor {
     this.convertFlow.closeResult();
     this.objects.deselect();
     this.lasso.clear();
+    window.clearTimeout(this.docZoomTimer);
+    this.docViewPending = false;
     this.doc = doc;
     this.firstNotebookPaint = true;
     registerAssets(doc.assets);
@@ -990,6 +994,7 @@ export class HandNoteEditor {
     this.closePopover();
     this.closeContextMenu();
     window.clearTimeout(this.pasteFallback);
+    window.clearTimeout(this.docZoomTimer);
     this.commitPending();
     // from here on no operation reaches the document (the stroke in progress was committed above)
     this.closed = true;
@@ -1279,11 +1284,33 @@ export class HandNoteEditor {
     };
   }
 
+  private finishDocView(): void {
+    if (!this.docViewPending || this.destroyed || !this.viewW || this.navigating) return;
+    this.docViewPending = false;
+    window.clearTimeout(this.docZoomTimer);
+    const z = this.cam.zoom;
+    if (this.boardMode) {
+      const x = this.cam.x + this.viewW / (2 * z), y = this.cam.y + this.viewH / (2 * z);
+      const frame = this.rects[0]?.page.board?.frames.find(f => f.doc && x >= f.x && x <= f.x + f.width && y >= f.y && y <= f.y + f.height);
+      if (frame) finishDocZoom(framePage(frame), this.dpr * z);
+    } else {
+      const page = this.rects[this.currentPageIndex()]?.page;
+      if (page?.doc) finishDocZoom(page, this.dpr * z);
+    }
+  }
+
   private setCamera(c: Camera, recordMove = true): void {
     this.lastCamChangeAt = performance.now();
     const previous = this.cam;
     const prevZoom = previous.zoom;
     this.cam = this.boardMode ? constrainBoardCamera(c) : constrainCamera(c, { w: this.viewW, h: this.viewH }, this.bounds);
+    if (this.doc.sources && (this.cam.zoom !== prevZoom || previous.x !== this.cam.x || previous.y !== this.cam.y)) {
+      this.docViewPending = true;
+      // At constant zoom the centre can move onto another PDF page. Pinches
+      // and inertia have explicit ends, wheels and programmatic jumps do not.
+      window.clearTimeout(this.docZoomTimer);
+      if (!this.navigating && !this.inertia) this.docZoomTimer = window.setTimeout(() => this.finishDocView(), 65);
+    }
     if (recordMove && this.host.savePosition && this.positionReady && this.viewW &&
         (previous.x !== this.cam.x || previous.y !== this.cam.y || prevZoom !== this.cam.zoom)) {
       this.movedAt = Date.now();
@@ -1807,6 +1834,7 @@ export class HandNoteEditor {
     // A new contact stops the fling before hit-testing and mapping the first ink sample.
     if (this.inertia) {
       this.inertia = null;
+      this.finishDocView();
       this.requestScene(false);
       this.updateToolbar();
     }
@@ -2080,6 +2108,7 @@ export class HandNoteEditor {
       },
       navEnd: (velocity, cancelled) => {
         this.navigating = false;
+        this.finishDocView();
         if (this.pull.armed && !cancelled) {
           this.pull.reset();
           this.addPageAtEnd();
@@ -2825,6 +2854,7 @@ export class HandNoteEditor {
     this.sceneDirty = true;
     if (Math.hypot(it.vx, it.vy) < 0.02) {
       this.inertia = null;
+      this.finishDocView();
       this.requestScene(false);
       this.updateToolbar();
     } else this.schedule();
@@ -3376,8 +3406,9 @@ export class HandNoteEditor {
 
   private pageKey(page: Page): string {
     const last = page.strokes[page.strokes.length - 1];
-    // a document page's thumbnail is redrawn once the page has been rendered (it starts as a placeholder)
-    const doc = page.doc ? `|d${docPageReady(page.doc.src, page.doc.n) ? 1 : 0}` : '';
+    // The thumbnail owns its pixels. Eviction of the full page does not invalidate it.
+    const d = page.doc;
+    const doc = d ? `|d${d.src}:${d.n}:${docGeneration(d.src)}:${docFailure(d.src, d.n)?.code ?? ''}` : '';
     const frames = page.board ? `|f${page.board.frames.map((f) => `${f.x},${f.y}`).join(';')}` : '';
     return `${page.strokes.length}|${last?.id ?? ''}|${page.items.length}|${page.width}x${page.height}|${page.background.kind}|${page.background.paper}${doc}${frames}`;
   }
@@ -3392,21 +3423,19 @@ export class HandNoteEditor {
     const fit = Math.min(boxW / box.w, boxH / box.h);
     const scale = fit * dpr;
     const key = this.pageKey(page) + '|' + scale.toFixed(4);
-    let c = this.thumbCache.get(page);
-    if (!c || c.key !== key || c.items !== page.items || c.strokes !== page.strokes) {
-      if (c) {
-        c.canvas.width = 0;
-        c.canvas.height = 0;
-        c.canvas.remove();
-      }
-      const off = document.createElement('canvas');
-      renderPageToCanvas(off, page, this.cache, scale, box);
-      off.style.width = `${Math.round(box.w * fit)}px`;
-      off.style.height = `${Math.round(box.h * fit)}px`;
-      c = { key, strokes: page.strokes, items: page.items, canvas: off };
-      this.thumbCache.set(page, c);
-    }
-    return c.canvas;
+    const c = this.thumbCache.get(page);
+    const same = c && c.key === key && c.items === page.items && c.strokes === page.strokes;
+    if (same && !c.pending) return c.canvas;
+    // Re-request a visible placeholder even if the render queue dropped its old request.
+    const image = docThumbnail(page);
+    if (same && !image) return c.canvas;
+    const off = c?.canvas ?? document.createElement('canvas');
+    renderPageToCanvas(off, page, this.cache, scale, box, (ctx, pg) => paintDocImage(ctx, pg, image));
+    off.style.width = `${Math.round(box.w * fit)}px`;
+    off.style.height = `${Math.round(box.h * fit)}px`;
+    const pending = !!page.doc && !image && !docFailure(page.doc.src, page.doc.n);
+    this.thumbCache.set(page, { pending, key, strokes: page.strokes, items: page.items, canvas: off });
+    return off;
   }
 
   get pagesSidebarOpen(): boolean {

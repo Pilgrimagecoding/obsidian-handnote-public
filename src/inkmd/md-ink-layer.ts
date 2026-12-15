@@ -1,3 +1,4 @@
+import { layoutMarkdown, MAX_ZOOM, MIN_ZOOM, restoreScroll, setZoomScroll, type MarkdownZoom } from './markdown-zoom';
 import { Prec, type Compartment } from '@codemirror/state';
 import { EditorView, type ViewUpdate } from '@codemirror/view';
 import { Notice, Platform, type MarkdownView, type TFile } from 'obsidian';
@@ -67,8 +68,6 @@ import type { InkFileStore, InkStatus } from './ink-file';
 
 /** Ink is a little wider than on paper pages at 100 %: a note at 100 % shows text about as large as a page fitted to an iPad. */
 export const MD_INK_WIDTH_SCALE = 1.6;
-const MIN_ZOOM = 0.5;
-const MAX_ZOOM = 8;
 /** Largest backing store of the ink canvas (px): memory on the iPad, far below its per-canvas limit. */
 const MAX_CANVAS_PX = 8_000_000;
 /** Overscan of the ink canvas above and below the view (screens). */
@@ -88,6 +87,7 @@ const MD_GROUPS: ToolGroup[] = ['lasso', 'pen', 'eraser', 'text', 'image', 'shap
 const MD_PEN_KINDS: PenKind[] = ['fountain', 'pencil', 'highlighter', 'shapepen'];
 
 export interface MdInkHost {
+  zoom?: MarkdownZoom;
   /** plugin version (diagnostics) */
   version: string;
   settings(): EditorSettings;
@@ -324,6 +324,7 @@ export class MdInkLayer {
     private readonly compartment: Compartment,
   ) {
     this.file = md.file as TFile;
+    const previous = host.zoom?.take(view);
     md.contentEl.addClass('hn-ink-active');
     // the HandNote toolbar, above the editor (the sub-bar floats below it, over the text)
     this.bar = createDiv({ cls: 'hn-editor is-markdown hn-inkbar' });
@@ -456,6 +457,17 @@ export class MdInkLayer {
     this.placeHosts();
     this.bindInput();
     this.applyLock();
+    if (previous) {
+      this.zoom = previous.zoom;
+      this.panX = previous.panX;
+      this.baseWidth = previous.baseWidth;
+      this.baseLeft = previous.baseLeft;
+      sc.scrollLeft = 0;
+      this.applyPan();
+      restoreScroll(sc, previous);
+      this.zoomedAt = performance.now();
+      view.requestMeasure();
+    }
     this.updateToolbar();
   }
 
@@ -1265,7 +1277,7 @@ export class MdInkLayer {
     if (this.needsInk && this.followLines()) this.settle = 3;
     if (this.needsInk) this.reflowSpans();
     // over the note during a pinch preview: inkHost carries the preview, the ink waits for the commit
-    const frozen = this.overlay && this.view.dom.hasClass('hn-ink-previewbox');
+    const frozen = this.overlay && this.view.dom.hasAttribute('data-hn-zoom-preview');
     if (!frozen && (this.placeCanvases() || this.needsInk)) this.renderInk();
     if (this.settle > 0) {
       this.settle--;
@@ -2367,7 +2379,7 @@ export class MdInkLayer {
         ed.addClass('hn-ink-pinching');
       }
     }
-    ed.addClass('hn-ink-previewbox');
+    ed.toggleAttribute('data-hn-zoom-preview', true);
     ed.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${zc})`;
     this.md.contentEl.addClass('hn-ink-previewing');
   }
@@ -2393,7 +2405,7 @@ export class MdInkLayer {
     this.syncMeasure();
     const sz = this.sizer;
     const cc = this.clampCam({ ...c, zoom: this.zoom });
-    sc.scrollTop = (sz?.offsetTop ?? 0) + cc.y;
+    setZoomScroll(sc, (sz?.offsetTop ?? 0) + cc.y);
     if (ref) {
       // the editor scrolls the reference text to about where the pinch showed it, measuring the
       // lines around it first (its own scrolling: its scroll correction does not fight it). The
@@ -2412,7 +2424,7 @@ export class MdInkLayer {
       if (!el || !ref) break;
       const d = (el.getBoundingClientRect().top - ref.top) / this.boxScale();
       if (Math.abs(d) < 0.5) break;
-      sc.scrollTop += d;
+      setZoomScroll(sc, sc.scrollTop + d);
     }
     sc.scrollLeft = 0;
     this.panX = Math.round((-cc.x - (sz?.offsetLeft ?? 0)) * 4) / 4;
@@ -2462,7 +2474,7 @@ export class MdInkLayer {
       }
     }
     const top = line.getBoundingClientRect().top;
-    if (v.dom.hasClass('hn-ink-previewbox')) return { pos, caret, top };
+    if (v.dom.hasAttribute('data-hn-zoom-preview')) return { pos, caret, top };
     // no preview: from the camera now (b) to c
     const b = this.camNow();
     const base = sr.top + v.scrollDOM.clientTop * b.zoom;
@@ -3238,49 +3250,11 @@ export class MdInkLayer {
    * line breaks) and is moved sideways by `panX`.
    */
   private layoutZoom(): void {
-    const sizer = this.sizer;
-    const ed = this.view.dom;
-    const parent = ed.parentElement;
-    // a 3D offset would make the note its own layer: blurred inside the scaled box on iPadOS
-    const pan = this.panX ? (this.sharpZoom && this.zoom !== 1 ? `translate(${this.panX}px, 0)` : `translate3d(${this.panX}px, 0, 0)`) : '';
     this.placeHosts();
-    ed.removeClass('hn-ink-previewbox');
     this.inkHost.style.removeProperty('transform');
     this.previewAt = null;
     this.applySharp();
-    if (this.zoom === 1 || !sizer || !parent) {
-      for (const k of ['width', 'height', 'min-width', 'max-width', 'transform', 'transform-origin']) ed.style.removeProperty(k);
-      ed.removeClass('hn-ink-zoombox');
-      if (sizer) {
-        sizer.removeClass('hn-ink-zoomed');
-        for (const k of ['width', 'min-width', 'max-width', 'margin-left']) sizer.style.removeProperty(k);
-        if (pan) sizer.style.transform = pan;
-        else sizer.style.removeProperty('transform');
-      }
-      return;
-    }
-    const z = this.zoom;
-    // the note's width at 100 % — read before the box gets narrower (the note would follow it)
-    if (!this.baseWidth) this.rememberBase();
-    const w = this.baseWidth || sizer.offsetWidth;
-    ed.addClass('hn-ink-zoombox');
-    ed.style.setProperty('width', `${parent.clientWidth / z}px`, 'important');
-    ed.style.setProperty('min-width', `${parent.clientWidth / z}px`, 'important');
-    ed.style.setProperty('max-width', `${parent.clientWidth / z}px`, 'important');
-    ed.style.setProperty('height', `${parent.clientHeight / z}px`, 'important');
-    ed.style.transform = `scale(${z})`;
-    const sc = this.view.scrollDOM;
-    const cs = getComputedStyle(sc);
-    const padL = parseFloat(cs.paddingLeft) || 0;
-    const padR = parseFloat(cs.paddingRight) || 0;
-    sizer.addClass('hn-ink-zoomed');
-    sizer.style.setProperty('width', `${w}px`, 'important');
-    sizer.style.setProperty('min-width', `${w}px`, 'important');
-    sizer.style.setProperty('max-width', `${w}px`, 'important');
-    // centred while narrower than the view; from the left edge when wider (moved by panX)
-    sizer.style.setProperty('margin-left', `${Math.max(0, (sc.clientWidth - padL - padR - w) / 2)}px`, 'important');
-    if (pan) sizer.style.transform = pan;
-    else sizer.style.removeProperty('transform');
+    layoutMarkdown(this.view.dom, this.view.scrollDOM, this.sizer, this.zoom, this.panX, this.baseWidth);
   }
 
   /**
@@ -3293,7 +3267,6 @@ export class MdInkLayer {
    */
   private applySharp(): void {
     const on = this.sharpZoom && this.zoom !== 1 && !this.closed;
-    this.view.dom.toggleClass('hn-ink-sharp', on);
     if (on === this.overlay) return;
     this.overlay = on;
     (on ? this.inkHost : this.clip).append(this.inkCanvas, this.liveCanvas);
@@ -3727,6 +3700,12 @@ export class MdInkLayer {
     if (this.active) this.endStroke();
     if (this.erase) this.endErase();
     this.router.reset();
+    const sameNote = this.zoom !== 1 && this.md.file === this.file;
+    const readingZoom = sameNote && this.md.getMode() === 'preview' ? this.zoom : 1;
+    const resume = !viewGone && sameNote && readingZoom === 1 && this.host.zoom?.canResume(this.view) ? {
+        zoom: this.zoom, panX: this.panX, baseWidth: this.baseWidth, baseLeft: this.baseLeft,
+        scroll: this.view.scrollDOM.scrollTop, screenTop: this.view.scrollDOM.getBoundingClientRect().top,
+      } : null;
     this.closeMenu();
     this.closePopover();
     this.objects.finishEdit();
@@ -3754,7 +3733,7 @@ export class MdInkLayer {
     this.typing = false;
     this.setEditable(true, viewGone);
     window.clearTimeout(this.layerTimer);
-    if (this.zoom !== 1 || this.panX) {
+    if (!resume && (this.zoom !== 1 || this.panX)) {
       this.zoom = 1;
       this.panX = 0;
       this.layoutZoom();
@@ -3769,6 +3748,10 @@ export class MdInkLayer {
     this.toolbar.destroy();
     this.bar.remove();
     this.md.contentEl.removeClass('hn-ink-active');
+    this.md.contentEl.removeClass('hn-ink-previewing');
+    ed.removeAttribute('data-hn-zoom-preview');
+    if (resume) this.host.zoom?.resume(this.view, resume);
+    else if (readingZoom !== 1) this.host.zoom?.resumeMode(readingZoom);
     await this.store.dispose();
   }
 }

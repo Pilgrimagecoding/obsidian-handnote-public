@@ -201,9 +201,15 @@ export class PdfRenderer implements DocPageRenderer {
 
   async render(src: DocSource, n: number, w: number, h: number, signal: AbortSignal): Promise<RenderedPage> {
     if (src.kind !== 'pdf') throw new DocError('unsupported', `${src.kind} pages are not rendered by the PDF renderer`);
+    signal.throwIfAborted();
     const doc = await this.docFor(src);
+    signal.throwIfAborted();
     if (n < 1 || n > doc.numPages) throw new DocError('damaged', `page ${n} is not in the PDF any more`);
     const page = await doc.getPage(n);
+    if (signal.aborted) {
+      page.cleanup?.();
+      signal.throwIfAborted();
+    }
     const base = page.getViewport({ scale: 1 });
     const scale = Math.max(0.05, Math.min(w / base.width, h / base.height));
     const vp = page.getViewport({ scale });
@@ -211,16 +217,28 @@ export class PdfRenderer implements DocPageRenderer {
     canvas.width = Math.max(1, Math.round(vp.width));
     canvas.height = Math.max(1, Math.round(vp.height));
     const ctx = canvas.getContext('2d', { alpha: false });
-    if (!ctx) throw new DocError('failed', 'no canvas');
+    if (!ctx) {
+      canvas.width = canvas.height = 0;
+      page.cleanup?.();
+      throw new DocError('failed', 'no canvas');
+    }
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    const task = page.render({ canvasContext: ctx, viewport: vp, intent: 'display' });
-    const abort = () => task.cancel();
-    signal.addEventListener('abort', abort);
     try {
-      await task.promise;
+      const task = page.render({ canvasContext: ctx, viewport: vp, intent: 'display' });
+      const abort = () => task.cancel();
+      signal.addEventListener('abort', abort);
+      try {
+        await task.promise;
+        signal.throwIfAborted();
+      } finally {
+        signal.removeEventListener('abort', abort);
+      }
+    } catch (error) {
+      // An obsolete zoom can be cancelled before it ever reaches the cache.
+      canvas.width = canvas.height = 0;
+      throw error;
     } finally {
-      signal.removeEventListener('abort', abort);
       page.cleanup?.();
     }
     return {

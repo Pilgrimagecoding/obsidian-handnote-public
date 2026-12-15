@@ -13,6 +13,8 @@ const stub = `
 class El { setText(text){globalThis.__pdfTest.messages.push(text)} empty(){} addEventListener(){} createEl(tag,opts){if(opts?.text)this.setText(opts.text);return new El()} createDiv(){return new El()} }
 export class Modal { constructor(){this.contentEl=new El();this.titleEl=new El()} open(){this.onOpen?.()} close(){this.onClose?.()} }
 export class FuzzySuggestModal extends Modal {}
+export class FileView { constructor(leaf){this.app=leaf.app;} }
+export function setIcon(){}
 export class Notice { constructor(text){globalThis.__pdfTest.notices.push(text)} }
 export class TFile { constructor(path,data){this.path=path;this.name=path.split('/').pop();this.extension=path.split('.').pop();this.stat={size:data.byteLength};this.data=data;} }
 export const Platform={isMobile:true};
@@ -21,14 +23,16 @@ export const loadPdfJs=async()=>globalThis.__pdfTest.lib;
 `;
 mkdirSync('build/pdf-flow', { recursive: true });
 await esbuild.build({
-  stdin: { contents: "export { DocumentImporter } from './src/plugin/import'; export { TFile } from 'obsidian'; export { notePackages } from './src/storage/note-package';", resolveDir: process.cwd(), loader: 'ts' },
-  bundle: true, outfile: 'build/pdf-flow/importer.mjs', format: 'esm', platform: 'browser', define: { __HN_PRIVATE__: 'true' }, external: ['fs'],
+  stdin: { contents: "export { DocumentImporter } from './src/plugin/import'; export { TFile } from 'obsidian'; export { HandNoteView } from './src/plugin/view'; export { documentPages } from './src/import/pages'; export { createDocument } from './src/document/model'; export { serializeDocument } from './src/document/codec'; export { notePackages } from './src/storage/note-package';", resolveDir: process.cwd(), loader: 'ts' },
+  bundle: true, outfile: 'build/pdf-flow/importer.mjs', format: 'esm', platform: 'browser', define: { __HN_PRIVATE__: 'true' }, external: ['fs', 'os'],
   plugins: [{ name: 'fake-obsidian', setup(b) {
+    b.onResolve({ filter: /editor\/handnote-editor$/ }, () => ({ path:'editor', namespace:'no-dom' }));
+    b.onLoad({ filter: /.*/, namespace:'no-dom' }, () => ({ contents: 'export class HandNoteEditor {}' }));
     b.onResolve({ filter: /^obsidian$/ }, () => ({ path: 'obsidian', namespace: 'fake' }));
     b.onLoad({ filter: /.*/, namespace: 'fake' }, () => ({ contents: stub }));
   } }],
 });
-const { DocumentImporter, TFile, notePackages } = await import(pathToFileURL(path.resolve('build/pdf-flow/importer.mjs')).href);
+const { DocumentImporter, TFile, notePackages, createDocument, serializeDocument, documentPages, HandNoteView } = await import(pathToFileURL(path.resolve('build/pdf-flow/importer.mjs')).href);
 const original = new Uint8Array(readFileSync('tests/fixtures/import/sample-3pages.pdf'));
 
 function setup({ pages = 3, failNote = false, failPdf = false } = {}) {
@@ -72,14 +76,15 @@ function setup({ pages = 3, failNote = false, failPdf = false } = {}) {
   let tick=1;
   vault.modifyBinary=async(f,data)=>{assert.equal(state.active,0);f.data=new Uint8Array(data);f.stat={size:data.byteLength,mtime:tick++};state.writes++;};
   vault.adapter={
+    exists:async p=>files.has(p),
     stat:async(p)=>files.has(p)?{type:'file',size:files.get(p).data.length,mtime:files.get(p).stat.mtime??0}:null,
     read:async(p)=>new TextDecoder().decode(files.get(p).data),
     readBinary:async(p)=>files.get(p).data.slice().buffer,
     getResourcePath:()=>{throw Error('test fallback');},
     appendBinary:async(p,b)=>{const f=files.get(p),bytes=new Uint8Array(f.data.length+b.byteLength);bytes.set(f.data);bytes.set(new Uint8Array(b),f.data.length);f.data=bytes;f.stat={size:bytes.length,mtime:tick++};},
   };
-  const plugin = { app, settings: { deviceId: 'test', importFolder: '' }, register() {}, registerEvent() {}, views: () => [], ensureFolderOf: async () => {}, newNotePath: (n) => { let name=`${n}.handnote`,i=2;while(files.has(name))name=`${n} ${i++}.handnote`;return name; } };
-  return { importer: new DocumentImporter(plugin), state, files, app };
+  const plugin = { app, reading: { flush() {} }, recovery: { async backup() {}, async clearJournal() {}, async writeJournal(entry) { state.journal = entry; } }, settings: { deviceId: 'test', importFolder: '' }, register() {}, registerEvent() {}, views: () => [], ensureFolderOf: async () => {}, newNotePath: (n) => { let name=`${n}.handnote`,i=2;while(files.has(name))name=`${n} ${i++}.handnote`;return name; } };
+  return { importer: new DocumentImporter(plugin), state, files, app, plugin };
 }
 const picked = () => ({ file: new File([original], 'sample.pdf') });
 
@@ -166,6 +171,122 @@ test('failure creating the package leaves unrelated originals untouched', async 
   assert.equal(await importer.run(picked(), null), null);
   assert.deepEqual(state.trashed, []);
   assert.ok(files.has(keep.path));
+});
+
+// Use the actual view save queue and package writer. Only the editor UI is stubbed.
+async function existingNote({app, plugin}) {
+  const view = new HandNoteView({app}, plugin);
+  view.doc = createDocument();
+  view.baseText = serializeDocument(view.doc);
+  view.baseRevision = view.doc.revision;
+  view.file = await app.vault.create('existing.handnote', view.baseText);
+  view.editor = {
+    setStatus() {}, commitPending() {},
+    insertDocumentPages(source,sizes) {
+      view.doc.sources = { [source.id]: source };
+      view.doc.pages.push(...documentPages(source, sizes));
+      view.markDirty();
+      return 1;
+    },
+  };
+  return view;
+}
+
+test('intermittent mobile stats during both import paths and insertion into an existing note', async () => {
+  for (const kind of ['vault', 'device', 'insert']) {
+    const { app, files, importer, state, plugin } = setup();
+    const pdf = new TFile('untouched.pdf', original.slice());
+    files.set(pdf.path, pdf);
+    const into = kind === 'insert' ? await existingNote({app,plugin}) : null;
+    const adapter = app.vault.adapter, append = adapter.appendBinary, observe = adapter.stat;
+    let writes = 0, pending = 0;
+    adapter.appendBinary = async (p,b) => { await append(p,b); writes++; pending = 1; };
+    adapter.stat = async p => {
+      const file = files.get(p);
+      if (pending === 1 && writes === 2) { pending++; return null; }
+      if (pending && ++pending === 3) { file.stat.mtime++; pending = 0; }
+      return observe(p);
+    };
+    const result = await importer.run(kind === 'vault' ? { vault:pdf } : picked(), into);
+    assert.equal(result?.count,3, kind);
+    const entry = into ? Object.values(into.doc.sources)[0] : state.notes[0].sources[0];
+    assert.deepEqual(new Uint8Array(await notePackages(app).entry(entry.path,entry.entry)), original);
+    if (into) {
+      notePackages(app).invalidate(into.file.path);
+      assert.equal(await notePackages(app).read(into.file.path),serializeDocument(into.doc));
+      assert.equal(into.doc.pages.length,4);
+      assert.equal(into.dirty,false);
+    }
+    assert.deepEqual(pdf.data,original);
+    assert.deepEqual(state.trashed,[]);
+  }
+});
+
+test('failure saving inserted pages reports failure, keeps a recoverable journal and the old checkpoint', async () => {
+  const env = setup(), into = await existingNote(env);
+  const { app, importer, state } = env;
+  const adapter = app.vault.adapter, append = adapter.appendBinary;
+  const before = into.baseText;
+  let interrupted = false;
+  adapter.appendBinary = async (p,b) => {
+    if (into.dirty && !interrupted) { interrupted = true; throw Error('disk full at page save'); }
+    await append(p,b);
+  };
+  assert.equal(await importer.run(picked(), into), null);
+  await into.saving;
+  assert.ok(interrupted && into.dirty);
+  assert.doesNotMatch(state.notices.join(' '), /已导入|Imported 3/);
+  assert.match(state.messages.join(' '), /disk full at page save/);
+  assert.equal(JSON.parse(state.journal.content).pages.length, 4);
+  assert.equal(await notePackages(app).read(into.file.path), before);
+  await into.flush();
+  assert.equal(JSON.parse(await notePackages(app).read(into.file.path)).pages.length, 4);
+  assert.equal(into.dirty, false);
+});
+
+test('a same-size external change during import preserves the replacement even at a new path', async () => {
+  const { importer, state, files, app } = setup();
+  const adapter = app.vault.adapter, append = adapter.appendBinary, observe = adapter.stat;
+  let changed, checks = 0, writes = 0;
+  adapter.appendBinary = async (p,b) => { await append(p,b); writes++; };
+  adapter.stat = async p => {
+    if (writes === 1 && ++checks === 2) {
+      const target = files.get(p);
+      target.data[0] ^= 1;
+      target.stat.mtime++;
+      changed = target.data.slice();
+    }
+    return observe(p);
+  };
+  assert.equal(await importer.run(picked(), null), null);
+  assert.equal(writes,1);
+  assert.deepEqual(state.trashed,[]);
+  assert.deepEqual(files.get('sample.handnote').data, changed);
+  assert.match(state.messages.join(' '),/Package changed during append \(content\)/);
+});
+
+test('replacement before conversion or an error after commit never trashes the notebook', async () => {
+  for (const stage of ['convert', 'open']) {
+    const { app, importer, state, files } = setup();
+    const create = app.vault.create;
+    const other = serializeDocument(createDocument());
+    if (stage === 'convert') app.vault.create = p => create(p, other);
+    else app.workspace.getLeaf = () => ({ openFile: async () => { throw Error('cannot open tab'); } });
+    assert.equal(await importer.run(picked(), null), null);
+    assert.deepEqual(state.trashed, []);
+    const path = 'sample.handnote';
+    assert.ok(files.has(path));
+    if (stage === 'convert') {
+      assert.equal(state.writes, 0);
+      assert.equal(await app.vault.adapter.read(path), other);
+    } else {
+      const store = notePackages(app);
+      store.invalidate(path);
+      const doc = JSON.parse(await store.read(path));
+      assert.equal(doc.pages.length, 3);
+      assert.deepEqual(new Uint8Array(await store.entry(path,doc.sources[0].entry)), original);
+    }
+  }
 });
 
 test('simultaneous import commands are serialized', async () => {

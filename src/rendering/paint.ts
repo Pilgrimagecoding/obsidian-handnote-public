@@ -511,6 +511,7 @@ export function renderPageToCanvas(
   cache: GeometryCache,
   scale: number,
   box?: Bounds,
+  docPainter = paintDocPage,
 ): void {
   if (page.board) {
     const b = box ?? pageRenderBox(page, cache);
@@ -533,7 +534,7 @@ export function renderPageToCanvas(
   if (!ctx) return;
   ctx.setTransform(scale, 0, 0, scale, 0, 0);
   ctx.clearRect(0, 0, page.width, page.height);
-  paintPaper(ctx, page, scale);
+  paintPaper(ctx, page, scale, false, docPainter);
   ctx.save();
   ctx.beginPath();
   ctx.rect(0, 0, page.width, page.height);

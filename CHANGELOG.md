@@ -1,5 +1,12 @@
 # Changelog
 
+## HandNote 0.13.4 — Markdown zoom and PDF navigation
+
+- Zoom in Markdown reading and editing views without opening the annotation layer. Keep the zoom when toggling ink in the same note.
+- Fixed accidental switches to editing after swipes and unresponsive areas after dismissing the iPad keyboard.
+- Fixed intermittent PDF import failures when storage metadata updates late. Conflicting changes still stop the write.
+- Prioritize the current PDF page after zooming, reuse previews on return visits and retry missing sidebar thumbnails.
+
 ## HandNote 0.13.3 — Resume reading across devices
 
 - Optionally share the current page of paged notebooks and annotated PDFs through your existing vault sync.

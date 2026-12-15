@@ -57,7 +57,7 @@ This option is off by default. It works with paged notebooks, including annotate
 → **Annotate in HandNote**. Every page of the document becomes a HandNote page of the same size, and
 you write on it like on any other page.
 
-- **PDF** — rendered by the PDF engine that comes with Obsidian.
+- **PDF** — rendered by the PDF engine that comes with Obsidian. When you stop zooming, the current page gets priority. Recently viewed pages can show a cached preview while the sharper image renders.
 - **Word** (.docx, and older .doc) — headings, styles, lists, tables, pictures and landscape
   sections, laid out into fixed pages.
 - **PowerPoint** (.pptx) — one page per slide: backgrounds, shapes, text, pictures, groups, tables.
@@ -82,9 +82,11 @@ Choose **Copy as PNG** directly in the page picker or **Copy to clipboard** afte
 Even for PDF or SVG, the clipboard receives one PNG. Multiple pages stack vertically and may be
 scaled down to fit. If your device denies clipboard access, you can still save the file.
 
-## Write on your Markdown notes
+## Zoom and annotate Markdown notes
 
-New in 0.12.1: tap the HandNote pen icon at the top right of any Markdown note and write on it with the
+Pinch to zoom from 50% to 800% in Reading view or Editing view, even with annotations off. On desktop, hold Ctrl or ⌘ and scroll. Tap the zoom percentage to reset to 100%. Toggling HandNote annotations in the same note keeps your zoom. Zooming alone leaves the Markdown file untouched and creates no annotation file.
+
+Tap the HandNote pen icon at the top right of any Markdown note and write on it with the
 same pens, highlighter, shape pen, eraser, lasso, text boxes, images and shapes as in a HandNote
 note, right inside Obsidian's editor. The note stays editable: the Apple Pencil only writes, and a
 finger tap on the text lets you type there. Pan into the margins and zoom from 50 % to 800 % with
