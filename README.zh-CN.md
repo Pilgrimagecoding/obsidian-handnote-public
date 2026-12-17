@@ -242,9 +242,13 @@ AI 还可以用可编辑的公式、文本框、图形和思维导图整理知�
 
 ## 支持 HandNote
 
-HandNote 由独立开发者持续维护。我们已在爱发电开通 [HandNote 官方主页](https://ifdian.net/a/handnote)。平台尚未完成创作者认证，访客可能看到「未认证创作者」。请等认证完成后再赞助。
+我独立开发和维护 HandNote。如果它让你的学习或工作更顺手，欢迎请我喝杯咖啡。你的支持能让我测试更多手写笔和平板，修复问题，继续改进书写体验。
 
-赞助完全自愿，将用于持续开发、跨设备测试和日常维护。所有用户都可以使用插件的全部功能。反馈问题、改进翻译和贡献代码同样重要。
+[![通过爱发电支持 HandNote](assets/branding/support-afdian.svg)](https://ifdian.net/a/handnote)
+
+[![通过 Ko-fi 请我喝杯咖啡](assets/branding/support-kofi.svg)](https://ko-fi.com/handnote)
+
+赞助完全自愿，不影响任何功能。反馈问题、改进翻译和贡献代码同样重要。支付在爱发电或 Ko-fi 网站上完成，HandNote 不收集支付信息。
 
 ## 许可
 

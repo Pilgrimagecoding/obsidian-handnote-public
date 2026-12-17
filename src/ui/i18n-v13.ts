@@ -1,5 +1,9 @@
 /** Language preference, document exports and maintenance actions. */
 export const ZH13: Record<string, string> = {
+  supportHandNote: '支持 HandNote',
+  supportHandNoteDesc: '如果 HandNote 帮助到了你的学习、工作或思考，欢迎请开发者喝杯咖啡。赞助完全自愿，不影响任何功能。',
+  supportKofi: 'Ko-fi 请我喝咖啡',
+  supportAfdian: '在爱发电支持开发',
   reading: '阅读',
   rememberReading: '记住上次阅读位置',
   rememberReadingDesc: '在这台设备上恢复手记的页码、页内位置和缩放，以及无限白板的视图。',
@@ -102,6 +106,10 @@ export const ZH13: Record<string, string> = {
 };
 
 export const EN13: Record<string, string> = {
+  supportHandNote: 'Support HandNote',
+  supportHandNoteDesc: 'If HandNote helps you study, work or think, you can buy the developer a coffee. Support is optional and all features are available to everyone.',
+  supportKofi: 'Coffee on Ko-fi',
+  supportAfdian: 'Support on Afdian',
   reading: 'Reading',
   rememberReading: 'Remember reading position',
   rememberReadingDesc: 'Restore the page, offset, zoom and whiteboard view on this device.',

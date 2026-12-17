@@ -331,9 +331,13 @@ Bugs and ideas: [GitHub issues](https://github.com/Pilgrimagecoding/obsidian-han
 
 ## Support HandNote
 
-HandNote is independently maintained. [HandNote on Afdian](https://ifdian.net/a/handnote) is the project's official creator page. Afdian has not yet verified the profile, so visitors may see “Unverified creator”. Please wait for verification before contributing financially.
+I develop and maintain HandNote independently. If you find it useful, a coffee helps me test more pens and tablets, fix bugs and keep improving the writing experience.
 
-Sponsorship is entirely voluntary and helps fund development, device testing and maintenance. All plugin features are available regardless of sponsorship. Bug reports, translations and code contributions are just as welcome.
+[![Buy me a coffee on Ko-fi](assets/branding/support-kofi.svg)](https://ko-fi.com/handnote)
+
+[![Support HandNote on Afdian](assets/branding/support-afdian.svg)](https://ifdian.net/a/handnote)
+
+Sponsorship is voluntary. You can use every HandNote feature without sponsoring. Bug reports, translations and code contributions are just as welcome. Ko-fi and Afdian handle payments on their own sites. HandNote never collects payment details.
 
 ## Licence
 

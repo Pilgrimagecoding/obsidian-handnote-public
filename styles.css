@@ -2827,6 +2827,31 @@ textarea.hn-input {
   font-size: var(--font-ui-medium);
   padding: 6px 0;
 }
+.hn-support-links {
+  display: grid;
+  gap: 10px;
+  margin-block-start: 12px;
+  max-width: 192px;
+}
+.hn-support-links a {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 4px 10px;
+  border-radius: 12px;
+  font-size: var(--font-ui-small);
+  font-weight: var(--font-semibold);
+  text-decoration: none;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.hn-support-links a.hn-support-kofi { background-color: #ffdc74; color: #231e25; }
+.hn-support-links a.hn-support-afdian { background-color: #7252ce; color: white; }
+.hn-support-links svg { display: block; width: 20px; height: 20px; }
+.hn-support-links a:hover { text-decoration: underline; }
+.hn-support-links a:focus-visible { outline: 2px solid var(--text-normal); outline-offset: 2px; }
 .hn-list-row.is-bookmarked .hn-row-icon {
   color: #e5484d;
 }

@@ -1,3 +1,4 @@
+import { fundingUrl } from '../../manifest.json';
 import { notePackages } from '../storage/note-package';
 import type { AppendMode } from '../storage/local-append';
 import { integrationSettings } from './integration';
@@ -16,6 +17,7 @@ import {
   normalizePath,
   renderMath,
   requestUrl,
+  setIcon,
   type App,
   type Editor,
   type Command,
@@ -975,6 +977,19 @@ class HandNoteSettingTab extends PluginSettingTab {
         }),
       );
     new Setting(adv).setName(t('set.deviceId')).setDesc(`${s.deviceId} — ${t('set.deviceIdDesc')}`);
+
+    const support = new Setting(containerEl).setName(t('supportHandNote')).setDesc(t('supportHandNoteDesc'));
+    const links = support.descEl.createDiv({ cls: 'hn-support-links' });
+    for (const [name, href] of Object.entries(fundingUrl)) {
+      const afdian = name === '爱发电';
+      const link = links.createEl('a', {
+        cls: afdian ? 'hn-support-afdian' : 'hn-support-kofi',
+        href,
+        attr: { target: '_blank', rel: 'noopener noreferrer', title: name },
+      });
+      setIcon(link.createSpan({ attr: { 'aria-hidden': 'true' } }), afdian ? 'zap' : 'coffee');
+      link.createSpan({ text: t(afdian ? 'supportAfdian' : 'supportKofi') });
+    }
   }
 }
 

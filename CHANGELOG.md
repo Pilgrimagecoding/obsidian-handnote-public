@@ -1,5 +1,10 @@
 # Changelog
 
+## HandNote 0.13.5 — Optional project support
+
+- Added links to Ko-fi and Afdian at the bottom of HandNote settings, in the plugin manifest and in both READMEs.
+- Sponsorship is voluntary. All features remain available without it. HandNote does not collect payment details.
+
 ## HandNote 0.13.4 — Markdown zoom and PDF navigation
 
 - Zoom in Markdown reading and editing views without opening the annotation layer. Keep the zoom when toggling ink in the same note.

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="192" height="44" viewBox="0 0 192 44" role="img" aria-label="爱发电 · Afdian">
+  <rect width="192" height="44" rx="12" fill="#7252ce"/>
+  <path d="M29 9 16 24h9l-2 11 14-16h-9z" fill="white" stroke="white" stroke-width="1.6" stroke-linejoin="round"/>
+  <text x="111" y="28" fill="white" text-anchor="middle" font-family="Arial, Microsoft YaHei, PingFang SC, sans-serif" font-size="16" font-weight="bold">爱发电 · Afdian</text>
+</svg>

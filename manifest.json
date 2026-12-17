@@ -1,10 +1,14 @@
 {
   "id": "handnote",
   "name": "HandNote",
-  "version": "0.13.4",
+  "version": "0.13.5",
   "minAppVersion": "1.11.4",
   "description": "Write by hand, annotate PDF, Office and Markdown documents, and collaborate with AI on native notes through optional MCP tools.",
   "author": "Yanzhe Shao",
   "authorUrl": "https://github.com/Pilgrimagecoding",
+  "fundingUrl": {
+    "Ko-fi": "https://ko-fi.com/handnote",
+    "爱发电": "https://ifdian.net/a/handnote"
+  },
   "isDesktopOnly": false
 }
